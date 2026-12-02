@@ -7,8 +7,6 @@
  *   CoinCount     - 每日投币数量：0-5，0 = 不投币
  *   Notify        - 是否发送通知：true / false
  *
- * 抓 Cookie：开启 CaptureCookie 后，打开 B站 App 或网页版并保持登录，
- * 命中 api.bilibili.com 时自动保存，成功会弹通知，之后可把开关关掉。
  */
 
 const STORE_KEY = "bili_cookie";
@@ -53,22 +51,37 @@ if (typeof $request !== "undefined") {
   } else {
     const headers = $request.headers || {};
     const cookie = headers["Cookie"] || headers["cookie"] || "";
-    // 必须包含登录关键字段才保存，避免存到游客 Cookie
-    if (cookie && cookie.includes("SESSDATA") && cookie.includes("bili_jct") && cookie.includes("DedeUserID")) {
+    if (cookie && cookie.includes("SESSDATA")) {
       const old = $persistentStore.read(STORE_KEY);
       if (old !== cookie) {
         $persistentStore.write(cookie, STORE_KEY);
-        notify("B站 Cookie 抓取成功", "已保存，可在模块里关闭抓取开关");
+        if (cookie.includes("bili_jct")) {
+          notify("B站 Cookie 抓取成功 ✅", "完整 Cookie 已保存，可在模块里关闭抓取开关");
+        } else {
+          notify("B站 Cookie 已抓到但不完整 ⚠️", "缺 bili_jct，投币/分享会失败。请改用 Safari 打开 bilibili.com 网页版登录后刷新");
+        }
       }
+    } else {
+      // 自检：脚本被触发了、但这次请求没带登录 Cookie。每天只提醒一次，避免刷屏
+      const today = new Date().toDateString();
+      if ($persistentStore.read("bili_debug_day") !== today) {
+        $persistentStore.write(today, "bili_debug_day");
+        notify("B站抓取脚本已触发，但没拿到登录 Cookie", "这说明模块/MITM 在工作，只是当前请求未登录。请用 Safari 打开 bilibili.com 登录并刷新，不要用 App");
+      }
+      console.log("B站抓取触发 URL: " + ($request.url || "") + " | Cookie头: " + (cookie ? cookie.slice(0, 80) : "(空)"));
     }
     $done({});
   }
 }
-// ---------- 模式2：定时签到任务 ----------
+// ---------- 模式2：定时/手动签到任务 ----------
 else {
+  // 一进来就通知：手动运行时先看到这条，说明脚本确实被启动了
+  // v1 没这条 + 默认超时只有几秒，任务没跑完就被杀掉，看起来就像“没反应”
+  notify("B站签到已启动", "正在执行，请稍等…");
   const cookie = $persistentStore.read(STORE_KEY);
+  console.log("B站签到启动, Cookie长度: " + (cookie ? cookie.length : 0));
   if (!cookie) {
-    notify("B站每日签到失败", "未抓到 Cookie，请开启抓取开关后打开 B站 App/网页登录一次");
+    notify("B站每日签到失败", "未读到 Cookie。注意：要在模块的脚本列表里运行，不要在脚本编辑器里点测试运行（测试运行读不到正式存储）");
     $done();
   } else {
     main(cookie).then(() => $done()).catch((e) => {
@@ -115,14 +128,15 @@ async function main(cookie) {
   const alreadyCoined = Math.floor((r.coins || 0) / 10);
   logs.push(`已投币 ${alreadyCoined}/${COIN}`);
 
-  // 3. 选一个视频用于观看/分享/投币
+  // 3. 选一个视频用于观看/分享/投币（排行榜只请求一次，复用给投币，避免超时）
   let video = null;
+  let candidates = [];
   if (!r.watch || !r.share || alreadyCoined < COIN) {
     const rank = await req({ url: "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all", headers });
-    const list = (rank.data && rank.data.list) || [];
-    if (list.length) {
-      // 投币要避开自己投过的，随机抽一个即可（接口会返回已投状态时自动跳过靠重试）
-      video = list[Math.floor(Math.random() * Math.min(10, list.length))];
+    candidates = (rank.data && rank.data.list) || [];
+    console.log("排行榜 code=" + rank.code + " 数量=" + candidates.length);
+    if (candidates.length) {
+      video = candidates[Math.floor(Math.random() * Math.min(10, candidates.length))];
     }
   }
 
@@ -153,8 +167,7 @@ async function main(cookie) {
     // 投币
     let need = COIN - alreadyCoined;
     let idx = 0;
-    const rank2 = await req({ url: "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all", headers }).catch(() => null);
-    const candidates = (rank2 && rank2.data && rank2.data.list) || [video];
+    if (!candidates.length) candidates = [video];
     while (need > 0 && idx < candidates.length) {
       const v = candidates[idx++];
       const c = await req({
