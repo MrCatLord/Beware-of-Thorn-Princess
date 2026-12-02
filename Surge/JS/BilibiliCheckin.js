@@ -1,5 +1,5 @@
 /**
-* B站每日签到
+* B站每日签到 
 */
 
 // ================= 配置 =================
@@ -182,6 +182,7 @@ Referer: "https://www.bilibili.com/",
 };
 var form = {}; for (var fk in headers) form[fk] = headers[fk];
 form["Content-Type"] = "application/x-www-form-urlencoded";
+form["Origin"] = "https://www.bilibili.com"; // 写操作接口查 Origin/Referer，缺了容易 -403 访问权限不足
 
 var S = { logs: [], candidates: [], already: 0, r: {}};
 
@@ -244,9 +245,15 @@ function (w) { S.logs.push("观看" + (w && w.code === 0? "✓": "提交(code=" 
 };
 var doShare = function (next) {
 if (S.r.share) return next();
-req({ url: "https://api.bilibili.com/x/web-interface/share/add", method: "POST", headers: form,
+var shareForm = {}; for (var sk in form) shareForm[sk] = form[sk];
+shareForm["Referer"] = "https://www.bilibili.com/video/" + video.bvid + "/";
+req({ url: "https://api.bilibili.com/x/web-interface/share/add", method: "POST", headers: shareForm,
 body: "bvid=" + video.bvid + "&csrf=" + csrf},
-function (s) { S.logs.push("分享" + (s && s.code === 0? "✓": "失败(code=" + (s && s.code) + ")")); next();});
+function (s) {
+console.log("[B站签到] 分享返回 code=" + (s && s.code) + " message=" + ((s && s.message) || ""));
+S.logs.push("分享" + (s && s.code === 0 ? "✓" : "失败(code=" + (s && s.code) + " " + ((s && s.message) || "") + ")"));
+next();
+});
 };
 doWatch(function () { doShare(function () { coinLoop(0, CFG.coin - S.already, headers, form, S, csrf);});});
 });
