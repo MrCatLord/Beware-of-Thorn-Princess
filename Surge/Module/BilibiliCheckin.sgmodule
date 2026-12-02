@@ -1,0 +1,15 @@
+#!name=B站每日签到
+#!desc=每日自动完成登录/观看/分享/投币经验任务。先开启抓取开关，打开B站登录一次抓Cookie，之后可关闭开关。
+#!author=MrCat
+#!arguments=CaptureCookie:true,CoinCount:5,Notify:true,CronTime:0 9 * * *
+#!arguments-desc=CaptureCookie: 是否开启抓取Cookie (true/false，抓到后建议改为false)\nCoinCount: 每日投币数量 0-5 (0=不投币)\nNotify: 是否发送通知 (true/false)\nCronTime: 定时签到时间，默认每天 09:00
+
+[Script]
+# 抓取 Cookie（开关由脚本内的 CaptureCookie 参数控制，关掉时直接放行不保存）
+B站抓Cookie = type=http-request, pattern=https?:\/\/(api|app)\.bilibili\.com\/, script-path=bilibili.js, requires-body=false, argument=CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}
+
+# 每日签到
+B站每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path= https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, argument=CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}, wake-system=1
+
+[MITM]
+hostname = %APPEND% api.bilibili.com, app.bilibili.com
