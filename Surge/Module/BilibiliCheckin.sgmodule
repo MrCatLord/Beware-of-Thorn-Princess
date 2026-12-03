@@ -1,13 +1,13 @@
 #!name=B站每日签到
 #!desc=每日自动完成登录/观看/分享/投币经验任务。先开启抓取开关，打开B站登录一次抓Cookie，之后可关闭开关。
 #!author=MrCat
-#!arguments=cookie_capture:true,coin_num:5,enable_watch:true,enable_share:true,enable_coin:true,enable_live:true,enable_silver:true
-
+#!arguments=CaptureCookie:true,CoinCount:5,Notify:true,LiveSign:true,Silver2Coin:true,VipTasks:true,CronTime:0 9 * * *
+#!arguments-desc=CaptureCookie: 是否开启抓取Cookie (true/false，抓到后建议改为false)\nCoinCount: 每日投币数量 0-5 (0=不投币)\nNotify: 是否发送通知 (true/false)\nLiveSign: 直播签到 (true/false)\nSilver2Coin: 银瓜子转硬币 (true/false)\nVipTasks: 大会员任务 (true/false，仅大会员账号执行)\nCronTime: 定时签到时间，默认每天 09:00
 
 [Script]
-BiliCookie = type=http-request,pattern=^https?://(api|www|live)\.bilibili\.com/,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js,argument=capture|{{{cookie_capture}}}
+B站抓Cookie = type=http-request, pattern=https?:\/\/.*\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, requires-body=false, timeout=10, argument=CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}&LiveSign={{{LiveSign}}}&Silver2Coin={{{Silver2Coin}}}&VipTasks={{{VipTasks}}}
 
-BiliDaily = type=cron,cronexp="30 8 * * *",wake-system=1,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js,argument=daily|{{{coin_num}}}|{{{enable_watch}}}|{{{enable_share}}}|{{{enable_coin}}}|{{{enable_live}}}|{{{enable_silver}}}
+B站每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, timeout=60, wake-system=1, argument=CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}&LiveSign={{{LiveSign}}}&Silver2Coin={{{Silver2Coin}}}&VipTasks={{{VipTasks}}}
 
 [MITM]
-hostname = %APPEND% api.bilibili.com,www.bilibili.com,live.bilibili.com
+hostname = %APPEND% *.bilibili.com
