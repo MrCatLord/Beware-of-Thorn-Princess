@@ -1,9 +1,12 @@
 /**
-* 60秒看世界 v1 - Surge 单文件（定时通知 + 面板 + 编辑器手动运行）
+* 60秒看世界
 *
 * 数据源：vikiboss/60s 公共 API，GET https://60s.viki.moe/v2/60s
 * 返回 data.date / day_of_week / lunar_date / news[15] / tip / link，已实测可用。
 * 公共接口是作者自费的调试域名、有每日额度，只在定时/手动时请求一次，不要高频刷。
+* v2 起加了兜底链：主接口失败（含 429 限流，2026-12-03 真机实测晚间就是 429）时，
+* 自动改抓同一份数据的静态文件（作者仓库 60s-static-host 的 static/60s/<日期>.json，
+* 经 jsdmirror / jsDelivr 两个 CDN），静态文件没有星期/农历，星期由脚本按日期算，农历略过。
 *
 * Surge 注入的全局变量（手册 scripting/api、generic、cron）：
 * $trigger: 仅部分启动方式有。"editor"=脚本编辑器里运行，"http-api"=HTTP API evaluate，
@@ -90,27 +93,50 @@ MODE = "cron"; // cron 定时 / 长按手动
 }
 console.log("[60秒看世界] 模式=" + MODE);
 
-// ---------- 取数据：失败重试 1 次 ----------
-function fetchNews(retryLeft, cb) {
+// ---------- 取数据：主接口 -> 静态 CDN（今日）-> 静态 CDN 备用 -> 静态 CDN（昨日） ----------
+function dateStr(offsetDays) {
+var t = new Date();
+t.setDate(t.getDate() + (offsetDays || 0));
+function p(n) { return (n < 10 ? "0" : "") + n; }
+return t.getFullYear() + "-" + p(t.getMonth() + 1) + "-" + p(t.getDate());
+}
+function getJSON(url, cb) {
 $httpClient.get({
-url: CFG.api,
+url: url,
 headers: { "User-Agent": "Surge/60s-reader", "Accept": "application/json"},
 timeout: 20
 }, function (err, resp, data) {
-if (err ||!resp || resp.status!== 200 ||!data) {
-console.log("[60秒看世界] 请求失败 err=" + err + " status=" + (resp? resp.status: "<无>"));
-if (retryLeft > 0) return fetchNews(retryLeft - 1, cb);
-return cb(null);
-}
+if (err || !resp || resp.status !== 200 || !data) return cb(null, resp ? resp.status : null, err);
 var obj = null;
-try { obj = JSON.parse(data);} catch (e) { console.log("[60秒看世界] 解析失败 " + e);}
-if (!obj || obj.code!== 200 ||!obj.data ||!obj.data.news ||!obj.data.news.length) {
-console.log("[60秒看世界] 返回异常 " + String(data).slice(0, 200));
-if (retryLeft > 0) return fetchNews(retryLeft - 1, cb);
-return cb(null);
-}
-cb(obj.data);
+try { obj = JSON.parse(data); } catch (e) { console.log("[60秒看世界] 解析失败 " + e); }
+cb(obj, resp.status, null);
 });
+}
+function fetchNews(cb) {
+var today = dateStr(0), yday = dateStr(-1);
+var sources = [
+{ name: "主接口", url: CFG.api, wrap: true },
+{ name: "静态CDN-jsdmirror", url: "https://cdn.jsdmirror.com/gh/vikiboss/60s-static-host@main/static/60s/" + today + ".json", wrap: false },
+{ name: "静态CDN-jsdelivr", url: "https://cdn.jsdelivr.net/gh/vikiboss/60s-static-host@main/static/60s/" + today + ".json", wrap: false },
+{ name: "静态CDN-昨日", url: "https://cdn.jsdmirror.com/gh/vikiboss/60s-static-host@main/static/60s/" + yday + ".json", wrap: false }
+];
+(function next(i) {
+if (i >= sources.length) return cb(null);
+var s = sources[i];
+getJSON(s.url, function (obj, status, err) {
+var d = obj ? (s.wrap ? obj.data : obj) : null;
+if (!d || !d.news || !d.news.length) {
+console.log("[60秒看世界] 数据源失败 " + s.name + " status=" + (status || "<无>") + " err=" + (err || ""));
+return next(i + 1);
+}
+if (!d.day_of_week && d.date) {
+var m = /^(\d+)-(\d+)-(\d+)$/.exec(d.date);
+if (m) d.day_of_week = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][new Date(+m[1], +m[2] - 1, +m[3]).getDay()];
+}
+console.log("[60秒看世界] 数据源成功 " + s.name);
+cb(d);
+});
+})(0);
 }
 
 // ---------- 拼版 ----------
@@ -124,10 +150,10 @@ return { title: title, body: lines.join("\n")};
 }
 
 // ---------- 主流程 ----------
-fetchNews(1, function (d) {
+fetchNews(function (d) {
 if (!d) {
 if (MODE === "panel") return done({ title: "60秒看世界", content: "获取失败，稍后再刷新试试", icon: "newspaper.fill", "icon-color": "#C0392B"});
-notify("60秒看世界", "获取失败，稍后再试。接口是公共调试域名，也可能是今日额度用完了。");
+notify("60秒看世界", "获取失败：主接口和静态 CDN 都没拿到数据，稍后再试。");
 return done({});
 }
 var out = format(d);
