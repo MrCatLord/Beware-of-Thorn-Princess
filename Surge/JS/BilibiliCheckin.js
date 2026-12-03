@@ -1,7 +1,6 @@
 /**
  * BiliDaily.js
  * Surge B站每日任务整合版
- *
  * 功能：
  * 1. 自动获取Cookie
  * 2. 登录状态检查
@@ -187,11 +186,26 @@ if (!CFG.capture) return done({});
 var h = (typeof $request !== "undefined" && $request && $request.headers) || {};
 var ck = h["Cookie"] || h["cookie"] || "";
 if (ck && ck.indexOf("SESSDATA") >= 0) {
-if (storeRead() !== ck) {
+var stored = storeRead() || "";
+var idNew = cookieVal(ck, "DedeUserID") + "|" + cookieVal(ck, "SESSDATA") + "|" + cookieVal(ck, "bili_jct");
+var idOld = cookieVal(stored, "DedeUserID") + "|" + cookieVal(stored, "SESSDATA") + "|" + cookieVal(stored, "bili_jct");
+if (stored === ck) {
+console.log("[B站签到] Cookie 未变化，跳过");
+} else if (idNew === idOld) {
+// 身份三字段没变，只是 b_lsid/_uuid 等次要字段轮换：静默更新为最新整串，绝不通知
 storeWrite(ck);
+console.log("[B站签到] Cookie 仅次要字段变化，静默更新");
+} else {
+// 身份真变了（新登录/会话刷新）：保存并通知，但 5 分钟内最多通知一条，防连环刷屏
+storeWrite(ck);
+var lastTs = 0;
+try { lastTs = parseInt($persistentStore.read("bili_capture_notify_ts") || "0", 10) || 0; } catch (e) {}
+if (Date.now() - lastTs > 300000) {
+try { $persistentStore.write(String(Date.now()), "bili_capture_notify_ts"); } catch (e) {}
 notify(ck.indexOf("bili_jct") >= 0 ? "B站 Cookie 抓取成功 ✅" : "B站 Cookie 已抓到但缺 bili_jct ⚠️",
 ck.indexOf("bili_jct") >= 0 ? "已保存，可在模块里关闭抓取开关" : "投币/分享需要 bili_jct，请用 Safari 网页版登录后刷新");
-} else console.log("[B站签到] Cookie 未变化，跳过");
+} else console.log("[B站签到] Cookie 已更新（通知节流中，静默保存）");
+}
 } else {
 console.log("[B站签到] 本次请求无 SESSDATA，不保存");
 }
