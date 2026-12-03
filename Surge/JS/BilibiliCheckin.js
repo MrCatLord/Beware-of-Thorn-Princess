@@ -65,44 +65,73 @@ const cfg = parseArgs();
 // Cookie自动获取
 // ====================
 
+
 function saveCookie() {
-  const headers = $request.headers || {};
-
-  const raw =
-    headers.Cookie ||
-    headers.cookie ||
-    "";
-
-  const allowed = [
-    "SESSDATA",
-    "bili_jct",
-    "DedeUserID",
-    "DedeUserID__ckMd5",
-    "sid"
-  ];
-
-  const result = [];
-
-  raw.split(";").forEach(item => {
-    const p = item.trim().split("=");
-    const key = p.shift();
-
-    if (allowed.includes(key) && p.length) {
-      result.push(key + "=" + p.join("="));
+  try {
+    if (!$request || !$request.headers) {
+      console.log("[B站Cookie] 请求信息不存在");
+      $done({});
+      return;
     }
-  });
 
-  const cookie = result.join("; ");
+    const url = $request.url || "";
 
-  if (
-    cookie.includes("SESSDATA=") &&
-    cookie.includes("bili_jct=")
-  ) {
-    $persistentStore.write(cookie, STORE_KEY);
-    log("Cookie更新成功");
+    if (!url.includes(
+      "api.bilibili.com/x/web-interface/nav"
+    )) {
+      $done({});
+      return;
+    }
+
+    const headers = $request.headers;
+
+    const raw =
+      headers.Cookie ||
+      headers.cookie ||
+      "";
+
+    const allowed = [
+      "SESSDATA",
+      "bili_jct",
+      "DedeUserID",
+      "DedeUserID__ckMd5",
+      "sid"
+    ];
+
+    const result = [];
+
+    raw.split(";").forEach(item => {
+      const p = item.trim().split("=");
+      const key = p.shift();
+
+      if (allowed.includes(key) && p.length) {
+        result.push(key + "=" + p.join("="));
+      }
+    });
+
+    const cookie = result.join("; ");
+
+    if (
+      cookie.includes("SESSDATA=") &&
+      cookie.includes("bili_jct=")
+    ) {
+      $persistentStore.write(
+        cookie,
+        "BILI_AUTO_COOKIE"
+      );
+
+      console.log("[B站Cookie] 获取并保存成功");
+    } else {
+      console.log(
+        "[B站Cookie] 请求中没有完整Web登录Cookie"
+      );
+    }
+
+  } catch (e) {
+    console.log("[B站Cookie] 获取异常：" + e);
   }
 
-  finish();
+  $done({});
 }
 
 // ====================
