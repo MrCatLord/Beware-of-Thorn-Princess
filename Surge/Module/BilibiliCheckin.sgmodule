@@ -5,9 +5,9 @@
 
 
 [Script]
-BiliCookie = type=http-request,pattern=^https?://(api|www|live)\.bilibili\.com/,script-path=https://你的脚本地址/BiliDaily.js,argument=capture|{{{cookie_capture}}}
+BiliCookie = type=http-request,pattern=^https?://(api|www|live)\.bilibili\.com/,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js,argument=capture|{{{cookie_capture}}}
 
-BiliDaily = type=cron,cronexp="30 8 * * *",wake-system=1,script-path=https://你的脚本地址/BiliDaily.js,argument=daily|{{{coin_num}}}|{{{enable_watch}}}|{{{enable_share}}}|{{{enable_coin}}}|{{{enable_live}}}|{{{enable_silver}}}
+BiliDaily = type=cron,cronexp="30 8 * * *",wake-system=1,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js,argument=daily|{{{coin_num}}}|{{{enable_watch}}}|{{{enable_share}}}|{{{enable_coin}}}|{{{enable_live}}}|{{{enable_silver}}}
 
 [MITM]
 hostname = %APPEND% api.bilibili.com,www.bilibili.com,live.bilibili.com
