@@ -215,7 +215,7 @@ done({});
 // ================= 签到模式 =================
 function taskMode() {
 console.log("[B站签到] 模式=签到 来源=" + (TRIGGER || SCRIPT_TYPE || "cron"));
-notify("B站签到已启动", "投币目标 " + CFG.coin + " 枚");
+console.log("[B站签到] 投币目标 " + CFG.coin + " 枚（启动不单独通知，只在完成/失败时通知一次）");
 
 var cookie = String(CFG.cookie || "").trim() || storeRead() || "";
 console.log("[B站签到] Cookie 长度=" + cookie.length + "（参数=" + String(CFG.cookie || "").length + " 存储=" + String(storeRead() || "").length + "）");
