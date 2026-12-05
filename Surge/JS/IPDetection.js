@@ -131,7 +131,7 @@ icon: CFG.icon,
 // 4. HTTP 请求
 // =====================================
 
-function request(url, extraHeaders) {
+function request(url, extraHeaders, timeoutSec) {
 return new Promise(resolve => {
 try {
 const headers = Object.assign(
@@ -145,7 +145,7 @@ Pragma: "no-cache"
 extraHeaders || {}
 );
 
-$httpClient.get({ url: url, timeout: CFG.timeout, headers: headers}, (error, response, body) => {
+$httpClient.get({ url: url, timeout: timeoutSec > 0 ? timeoutSec : CFG.timeout, headers: headers}, (error, response, body) => {
 if (error ||!response || response.status < 200 || response.status >= 300) {
 resolve(null);
 return;
@@ -158,8 +158,8 @@ resolve(null);
 });
 }
 
-async function getJSON(url, extraHeaders) {
-const body = await request(url, extraHeaders);
+async function getJSON(url, extraHeaders, timeoutSec) {
+const body = await request(url, extraHeaders, timeoutSec);
 if (!body) return null;
 try {
 return JSON.parse(body);
@@ -338,8 +338,8 @@ async function getOutboundSources() {
 const [pure, traceBody, sb, cleanRaw] = await Promise.all([
 getJSON(tagged(CFG.ippure)),
 request(tagged(CFG.cfTrace)),
-getJSON(CFG.ipSB),
-getJSON(CFG.cleanIP + "?lang=zh", buildCleanIPHeaders())
+getJSON(tagged(CFG.ipSB)),
+getJSON(tagged(CFG.cleanIP + "?lang=zh"), buildCleanIPHeaders())
 ]);
 
 const trace = parseTrace(traceBody);
@@ -497,14 +497,16 @@ isp: pure.isp || pure.org || pure.organization || pure.asnName || ""
 function parseIPPureCardScore(html, ip) {
 if (!html || typeof html !== "string") return null;
 const ipMatch = html.match(/IP地址[：:]\s*([0-9a-fA-F:.]+)/);
-if (ipMatch && normalizeIP(ipMatch[1]) && normalizeIP(ipMatch[1]) !== normalizeIP(ip)) return null;
+// 旧版：页面里找不到 IP 时也照收分数——那拿到的可能是上一出口的卡片页，
+// 纯净度偶尔“不对”就是这么来的。找不到/对不上目标 IP 一律不收。
+if (!ipMatch || !normalizeIP(ipMatch[1]) || normalizeIP(ipMatch[1]) !== normalizeIP(ip)) return null;
 const scoreMatch = html.match(/IP风险系数[：:]\s*(\d{1,3})\s*%/) || html.match(/风险系数[：:]\s*(\d{1,3})/);
 return validScore(scoreMatch ? scoreMatch[1] : null);
 }
 
 async function getIPPureCardScore(ip, pureData) {
 if (pureData && pureData.score !== null && pureData.score !== undefined) return null;
-const html = await request(CFG.ippureCard);
+const html = await request(tagged(CFG.ippureCard), null, 3);
 return parseIPPureCardScore(html, ip);
 }
 
@@ -917,20 +919,23 @@ china: "CN", "hong kong": "HK", taiwan: "TW", singapore: "SG", japan: "JP",
 "south korea": "KR", "united states": "US", "united kingdom": "GB"
 });
 
-async function getGeo(ip, fallbackGeos) {
+async function getGeo(ip, fallbackGeos, opts) {
+const light = !!(opts && opts.light);
 if (!ip) return null;
 const fallbacks = (fallbackGeos || []).filter(Boolean);
 
+const noGeo = Promise.resolve(null);
 const [a, ipq, iis, dbi, gjs] = await Promise.all([
 getJSON(
 CFG.geoAPI +
 encodeURIComponent(ip) +
-"?lang=zh-CN&fields=status,country,countryCode,city,regionName,isp,org,as,asname,mobile,proxy,hosting"
+"?lang=zh-CN&fields=status,country,countryCode,city,regionName,isp,org,as,asname,mobile,proxy,hosting",
+undefined, 3.5
 ),
-getJSON(CFG.ipQuery + encodeURIComponent(ip)),
-getJSON(CFG.ipapiIs + encodeURIComponent(ip)),
-getJSON(CFG.dbip + encodeURIComponent(ip)),
-getJSON(CFG.geojs + encodeURIComponent(ip) + ".json")
+getJSON(CFG.ipQuery + encodeURIComponent(ip), undefined, 3.5),
+light ? noGeo : getJSON(CFG.ipapiIs + encodeURIComponent(ip), undefined, 3.5),
+getJSON(CFG.dbip + encodeURIComponent(ip), undefined, 3.5),
+light ? noGeo : getJSON(CFG.geojs + encodeURIComponent(ip) + ".json", undefined, 3.5)
 ]);
 
 // 新增实测型来源（对中转/广播 IP 的实际使用地判定明显更准）：
@@ -1121,7 +1126,18 @@ if (!normalized || isPrivateOrLoopbackIP(normalized)) return null;
 return normalized;
 }
 
+const HTTPAPI_CACHE = {};
 function httpAPIGet(path, body) {
+// 无 body 的本地状态接口在本轮内不会变（策略组/节点清单/测试结果），
+// 缓存 Promise，避免节点解析链每一跳都重复拉全量数据（主要延迟来源之一）
+// 只缓存策略类接口；/v1/requests/* 是实时数据，绝不能缓存
+const cacheable = !body && (path.startsWith("/v1/policies") || path === "/v1/policy_groups" || path === "/v1/policy_groups/test_results");
+if (cacheable && HTTPAPI_CACHE[path]) return HTTPAPI_CACHE[path];
+const pr = httpAPIGetRaw(path, body);
+if (cacheable) HTTPAPI_CACHE[path] = pr;
+return pr;
+}
+function httpAPIGetRaw(path, body) {
 return new Promise(resolve => {
 if (typeof $httpAPI !== "function") {
 resolve(null);
@@ -1397,7 +1413,7 @@ return list.includes(candidate);
 const topMembers = Array.isArray(pgMembers[name]) && pgMembers[name].length ? pgMembers[name] : null;
 if (topMembers) dbg("成员[" + name + "]：" + topMembers.join(" | "));
 
-for (let i = 0; i < 5; i++) {
+for (let i = 0; i < 3; i++) {
 if (current === "DIRECT") return "DIRECT（直连）";
 if (current === "REJECT" || current === "REJECT-DROP") return current;
 let next = null;
@@ -1521,6 +1537,39 @@ result.policyName = act.policyName;
 return result;
 }
 
+// 本轮带标记记录的一次轮询，同时取入口 IP 与节点候选（同源同批）：
+// 四个出口探测现在全部带标记，出现在这批记录里的 remoteAddress 就是
+// 本轮真实入口，policyName 就是本轮真实策略——不需要基线扣减，也不会
+// 混进上一轮迟到的记录。轮询上限约 1.6s，取不到再由调用方走旧基线逻辑。
+async function getTaggedEntrance() {
+const tag = ensureRunTag();
+const waits = [0, 250, 500, 850];
+let best = { ip: null, candidates: [], policyName: "" };
+for (let attempt = 0; attempt < waits.length; attempt++) {
+if (waits[attempt]) await new Promise(r => setTimeout(r, waits[attempt]));
+const list = await queryRecentRequests();
+const taggedRecords = list.filter(item => (item?.URL || "").includes(tag));
+if (!taggedRecords.length) continue;
+const counts = {};
+const map = new Map();
+for (const item of taggedRecords) {
+const remote = item?.remoteAddress || "";
+const isProxy = /\(Proxy\)/i.test(remote);
+const found = extractPolicyCandidates(item);
+const w = isProxy ? 2 : 1;
+for (const n of found.primary) map.set(n, (map.get(n) || 0) + w * 10);
+if (!isProxy) continue;
+const ip = cleanRemoteIP(remote);
+if (ip) counts[ip] = (counts[ip] || 0) + 1;
+}
+const candidates = Array.from(map.entries()).map(([name, votes]) => ({ name, votes })).sort((a, b) => b.votes - a.votes);
+const groups = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+best = { ip: groups.length ? groups[0][0] : null, candidates: candidates, policyName: candidates.length ? candidates[0].name : "" };
+if (best.ip && best.candidates.length) break;
+}
+return best;
+}
+
 // =====================================
 // 18. 面板信息块
 // =====================================
@@ -1544,7 +1593,7 @@ return [
 // 才返回空，由调用方退回旧候选逻辑兜底。
 async function resolveCurrentNodeName() {
 const tag = ensureRunTag();
-const waits = [0, 200, 400, 700, 1000, 1200];
+const waits = [0, 250, 500, 850];
 for (let attempt = 0; attempt < waits.length; attempt++) {
 if (waits[attempt]) await new Promise(r => setTimeout(r, waits[attempt]));
 let list = await queryRecentRequests();
@@ -1588,16 +1637,19 @@ let pureData = getIPPureData(outboundIP, sources.sources.pureData);
 // 入口检测与下面的落地详情查询并发进行：入口记录在出口探测时已经产生，无需等全部查完
 const entrancePromise = (async () => {
 try {
-// 入口检测与节点名解析并发：节点名的标记记录轮询越早开始，越容易在记录
-// 刷入的第一时间抓到，不必排在入口检测后面白白消耗时间预算
-const [ent, taggedName] = await Promise.all([
-getEntranceIP(entranceBaseline),
-resolveCurrentNodeName()
-]);
-let nodeName = taggedName;
-if (!nodeName) nodeName = await resolveNodeFromCandidates(ent.candidates);
+// 先走带标记的统一轮询（入口 IP + 节点候选同批取）；取不到才退回旧的
+// 基线扣减 + 节点名单独轮询逻辑。节点名只解析一次。
+let ent = await getTaggedEntrance();
+if (!ent.ip && !ent.candidates.length) {
+ent = await getEntranceIP(entranceBaseline);
+if (!ent.candidates.length) {
+const taggedName = await resolveCurrentNodeName();
+if (taggedName) return { ip: ent.ip, geo: ent.ip && ent.ip !== outboundIP ? await getGeo(ent.ip, [], { light: true }) : null, nodeName: taggedName };
+}
+}
+const nodeName = await resolveNodeFromCandidates(ent.candidates);
 if (!ent.ip || ent.ip === outboundIP) return { ip: ent.ip, geo: null, nodeName: nodeName };
-return { ip: ent.ip, geo: await getGeo(ent.ip, []), nodeName: nodeName };
+return { ip: ent.ip, geo: await getGeo(ent.ip, [], { light: true }), nodeName: nodeName };
 } catch (e) {
 return { ip: null, geo: null, nodeName: "" };
 }
@@ -1636,14 +1688,29 @@ rawPureGeo? Object.assign({}, rawPureGeo, { w: 3 }): null,
 sources.sources.cfLoc? { countryCode: sources.sources.cfLoc, country: "", region: "", city: "", isp: "", w: 1 }: null
 ];
 
-const [cleanData, proxyData, scamData, outboundGeo, pureCardScore] = await Promise.all([
+// 第一级：CleanIP / ProxyCheck / 归属地并发（都是常用且相对快的源）
+// IPPure 探测分数与落地 IP 对不上时，只单独复测 IPPure 一次（带标记的新请求），
+// 不再为这点分歧整轮重跑
+const [cleanData, proxyData, outboundGeo, refetchedPure] = await Promise.all([
 getCleanIP(outboundIP, sources.sources.cleanRaw),
 getProxyCheck(outboundIP),
-// IPPure 已有评分时 Scamalytics 只是优先级最低的兜底，跳过以省时并减少被限流概率；
-pureData && pureData.score!== null? Promise.resolve(null): getScamalytics(outboundIP),
 getGeo(outboundIP, outboundFallbacks),
-getIPPureCardScore(outboundIP, pureData)
+pureData ? Promise.resolve(null) : getJSON(tagged(CFG.ippure), null, 3.5)
 ]);
+if (!pureData && refetchedPure) {
+const rd = getIPPureData(outboundIP, refetchedPure);
+if (rd) pureData = rd;
+}
+// 第二级（仅在前面都没分时才发）：Scamalytics 很慢且易限流、IPPure Card 是
+// 抓页面，两者旧版每轮必发且要等它们回来才出面板，是延迟和误收分的主因
+let scamData = null;
+if ((!pureData || pureData.score === null || pureData.score === undefined) && (!proxyData || proxyData.score === null || proxyData.score === undefined)) {
+scamData = await getScamalytics(outboundIP);
+}
+let pureCardScore = null;
+if (!pureData || pureData.score === null || pureData.score === undefined) {
+pureCardScore = await getIPPureCardScore(outboundIP, pureData);
+}
 if (pureCardScore !== null && pureCardScore !== undefined) {
 if (!pureData) pureData = { source: "IPPure", ip: outboundIP, score: pureCardScore, residential: null, broadcast: null, geo: {} };
 else if (pureData.score === null || pureData.score === undefined) pureData.score = pureCardScore;
@@ -1680,7 +1747,7 @@ const finalContent = PANEL_DEBUG && DEBUG_LINES.length
 ? content + "\n\n[调试]\n" + DEBUG_LINES.join("\n")
 : content;
 
-return { content: finalContent, isError: isError };
+return { content: finalContent, isError: isError, consensus: sources.consensus, riskScore: risk.score };
 }
 
 (async () => {
@@ -1699,13 +1766,15 @@ return;
 
 let panel = await buildPanelAttempt(sources, entranceBaseline);
 
-// 异常自动复检一次：切节点后常有旧连接或旧路由残留，首轮出现无多数分歧或无评分时，
-// 隔 800ms 用全新连接再测一轮；第二轮仍异常才报红。超时预算不够时不复检。
-if (panel.isError && Date.now() - startedAt < 9000) {
-await new Promise(resolve => setTimeout(resolve, 800));
+// 只在出口投票仍 split（多源没对齐、落地 IP 本身可疑）时整轮复检一次，
+// 且复检前重新拍基线——旧版连“无评分”也整轮重跑（评分源被限流时越跑越
+// 慢、常撞总超时），还复用第一轮的旧基线，第二轮入口反而更容易错。
+if (panel.consensus === "split" && Date.now() - startedAt < 8000) {
+await new Promise(resolve => setTimeout(resolve, 600));
+const baseline2 = await snapshotEntranceBaseline();
 const sources2 = await getOutboundSources();
 if (sources2.ip) {
-panel = await buildPanelAttempt(sources2, entranceBaseline);
+panel = await buildPanelAttempt(sources2, baseline2);
 }
 }
 
