@@ -1,6 +1,7 @@
 /*
  * QQ 音乐普通每日积分签到
- * Version: 1.1.0
+ * 模块参数：cookie=auto/true/false、protocol=auto/modern/legacy、notify=true/false。
+ * cookie=auto 在手动签到响应确认后停止获取；cookie=true 可重新获取。
  * 支持 music.actCenter.DaysignactSvr / doSignIn 与旧积分接口。
  * 保存并重放真实请求，不自动构造登录或签名。
  * 抓取：登录 QQ 音乐后手动签到一次；定时：每天 09:05。
@@ -22,12 +23,51 @@
       return rpc && rpc.module === p.module && rpc.method === p.method;
     })[0];
   }
+  const LOCK = 'minis.qqmusic.capture.lock.v1';
   let ended = false;
+  let settings = null;
+  function argumentsConfig() {
+    const args = {};
+    const raw = typeof $argument === 'string' ? $argument : '';
+    raw.split('&').filter(Boolean).forEach(function (pair) {
+      const index = pair.indexOf('=');
+      if (index < 0) throw new Error('argument');
+      const key = decodeURIComponent(pair.slice(0, index));
+      args[key] = decodeURIComponent(pair.slice(index + 1));
+    });
+    const config = { cookie: args.cookie || 'auto', protocol: args.protocol || 'auto', notify: args.notify || 'true' };
+    if (['auto', 'true', 'false'].indexOf(config.cookie) < 0 ||
+        ['auto', 'modern', 'legacy'].indexOf(config.protocol) < 0 ||
+        ['true', 'false'].indexOf(config.notify) < 0) throw new Error('argument');
+    return config;
+  }
+  function accepted(spec) {
+    return settings.protocol === 'auto' || (settings.protocol === 'modern' ? spec.field === 'code' : spec.field === 'retCode');
+  }
+  function captureEnabled() {
+    if (settings.cookie === 'false') return false;
+    if (settings.cookie === 'true') {
+      if ($persistentStore.read(LOCK) === 'true') $persistentStore.write('false', LOCK);
+      return true;
+    }
+    return $persistentStore.read(LOCK) !== 'true';
+  }
+  function credentialSummary(headers, body) {
+    const hasCookie = Object.keys(headers).some(function (key) {
+      return key.toLowerCase() === 'cookie' && typeof headers[key] === 'string' && headers[key].trim();
+    });
+    const comm = object(body.comm) ? body.comm : {};
+    const hasAuth = ['authst', 'musickey', 'qm_keyst', 'qqmusic_key', 'music_key'].some(function (key) {
+      return typeof comm[key] === 'string' && comm[key].length > 0;
+    });
+    return (hasCookie ? 'Cookie 已获取' : '未发现 Cookie 头') + '；' + (hasAuth ? 'comm 登录字段已获取' : '未发现常见 comm 登录字段');
+  }
 
   function done() {
     if (!ended) { ended = true; $done({}); }
   }
   function notify(title, text) {
+    if (settings && settings.notify === 'false') return;
     $notification.post(TITLE, title, text || '');
   }
   function record(message) { console.log('[' + TITLE + '] ' + message); }
@@ -76,11 +116,13 @@
     return result;
   }
   function capture(request) {
+    if (!captureEnabled()) return done();
     if (!ENDPOINT.test(request.url || '') || String(request.method).toUpperCase() !== 'POST') return done();
     const body = parseBody(request.body);
     if (!body) return done();
     const rpc = operation(body);
     if (!rpc.targets.length) return done();
+    if (!accepted(protocol(body[rpc.targets[0]]))) return done();
     // 签名可能覆盖整个请求，既不拆分批量请求，也不重放其他业务操作。
     if (rpc.keys.length !== 1 || rpc.targets.length !== 1) {
       notify('未保存：签到与其他操作合并', '当前请求包含多个业务操作，无法安全单独重放。请尝试重新打开签到页；仍如此则需适配该版本。');
@@ -92,13 +134,15 @@
       headers: cleanHeaders(request.headers),
       body: request.body,
       responseKey: rpc.targets[0],
+      requestId: typeof request.id === 'string' ? request.id : '',
+      verified: false,
       capturedAt: new Date().toISOString()
     };
     if (!$persistentStore.write(JSON.stringify(data), KEY)) {
       notify('保存失败', 'Surge 本地存储写入失败，请检查后重试。');
       return done();
     }
-    notify('已保存签到请求', '单账号模式，已替换此前记录。请在 Surge 手动运行一次签到任务，确认返回“签到成功”或“今日已签到”。');
+    notify('已保存签到请求', credentialSummary(data.headers, body) + '。等待手动签到响应确认；未确认时可手动运行 QQMusic-Daily 验证。');
     record('签到请求已保存；未记录凭据内容。');
     done();
   }
@@ -118,6 +162,41 @@
       return n === null ? '' : field[1] + n + field[2];
     }).filter(Boolean).join('；') || '服务器已确认签到成功。';
   }
+  function confirmCapture(saved) {
+    if (settings.cookie === 'false') return '';
+    saved.verified = true;
+    saved.verifiedAt = new Date().toISOString();
+    if (!$persistentStore.write(JSON.stringify(saved), KEY)) return '验证状态保存失败。';
+    if (settings.cookie === 'auto') {
+      return $persistentStore.write('true', LOCK) ? '已自动停止获取，定时签到保持启用。' : '自动停止获取失败，可将 cookie 改为 false。';
+    }
+    return '持续获取已开启；可将 cookie 改为 false 关闭。';
+  }
+  function captureResponse(request, response) {
+    if (!captureEnabled() || !ENDPOINT.test(request.url || '')) return done();
+    let saved;
+    try { saved = JSON.parse($persistentStore.read(KEY) || 'null'); } catch (_) { return done(); }
+    // 响应阶段无法访问原始请求体，用 Surge 的请求 ID 精确关联。
+    if (!object(saved) || !saved.requestId || saved.requestId !== request.id || saved.url !== request.url) return done();
+    const body = parseBody(saved.body);
+    const spec = body && protocol(body[saved.responseKey]);
+    if (!spec || !accepted(spec)) return done();
+    let result;
+    try { result = JSON.parse(response.body); } catch (_) {
+      notify('请求已获取，手动签到未确认', '响应不是 JSON。请检查 QQ 音乐签到结果后手动运行任务验证。');
+      return done();
+    }
+    const node = object(result) ? result[saved.responseKey] : null;
+    const ret = object(node) && object(node.data) ? number(node.data[spec.field]) : null;
+    if (Number(response.status) === 200 && object(result) && number(result.code) === 0 &&
+        object(node) && number(node.code) === 0 && (ret === 0 || ret === spec.duplicate)) {
+      notify('Cookie / 签到请求验证通过', (ret === 0 ? '手动签到成功。' : '今日已签到。') + confirmCapture(saved));
+      record('手动签到响应已确认；未记录凭据。');
+    } else {
+      notify('请求已获取，手动签到未确认', '请检查账号登录状态和 App 内签到结果，暂不自动关闭获取。');
+    }
+    done();
+  }
   function run() {
     const raw = $persistentStore.read(KEY);
     if (!raw) {
@@ -135,6 +214,11 @@
         !object(saved.headers) || !rpc || rpc.keys.length !== 1 || rpc.targets.length !== 1 ||
         saved.responseKey !== rpc.targets[0]) {
       notify('保存的请求格式不支持', '请重新手动签到获取请求；若仍失败，当前 App 版本可能已更换接口。');
+      return done();
+    }
+    const selected = protocol(payload[saved.responseKey]);
+    if (!accepted(selected)) {
+      notify('已保存接口与参数不符', '请将 protocol 设为 auto，或启用 Cookie 获取后在所选签到入口重新获取。');
       return done();
     }
     record('开始执行签到；凭据和原始响应不会写入日志。');
@@ -172,10 +256,10 @@
         const spec = protocol(payload[saved.responseKey]);
         const ret = object(data) ? number(data[spec.field]) : null;
         if (ret === 0) {
-          notify('签到成功', spec.field === 'retCode' ? resultText(data) : '服务器已确认普通日签成功。');
+          notify('签到成功', (spec.field === 'retCode' ? resultText(data) : '服务器已确认普通日签成功。') + ' ' + confirmCapture(saved));
           record('服务器返回 ' + spec.field + '=0。');
         } else if (ret === spec.duplicate) {
-          notify('今日已签到', '服务器返回重复签到，无需再次操作。');
+          notify('今日已签到', '服务器返回重复签到，无需再次操作。' + confirmCapture(saved));
           record('服务器返回 ' + spec.field + '=' + spec.duplicate + '。');
         } else {
           const label = spec.field + '=' + codeLabel(data && data[spec.field]);
@@ -188,10 +272,12 @@
     });
   }
   try {
-    if (typeof $request !== 'undefined') capture($request);
+    settings = argumentsConfig();
+    if (typeof $response !== 'undefined' && typeof $request !== 'undefined') captureResponse($request, $response);
+    else if (typeof $request !== 'undefined') capture($request);
     else run();
   } catch (_) {
-    notify('脚本运行失败', '请检查 Surge 配置与脚本版本，再重新获取请求。');
+    notify('脚本运行失败或参数无效', 'cookie=auto/true/false；protocol=auto/modern/legacy；notify=true/false。请检查脚本路径和参数。');
     done();
   }
 })();
