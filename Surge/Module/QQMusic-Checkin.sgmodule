@@ -1,0 +1,15 @@
+#!name=QQ音乐每日签到
+#!desc=自动获取并验证QQ音乐普通签到请求，支持关闭获取、选择接口、修改签到时间。需要 MITM；单账号。
+
+[Script]
+# 获取QQ音乐签到请求
+QQMusic-Capture = type=http-request,pattern=^https://(?:u|u6)\.y\.qq\.com/cgi-bin/music[us]\.fcg(?:\?|$),requires-body=true,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=10,argument="cookie={{{cookie}}}&protocol={{{protocol}}}&notify={{{notify}}}"
+
+# 验证手动签到响应
+QQMusic-Verify = type=http-response,pattern=^https://(?:u|u6)\.y\.qq\.com/cgi-bin/music[us]\.fcg(?:\?|$),requires-body=true,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=10,argument="cookie={{{cookie}}}&protocol={{{protocol}}}&notify={{{notify}}}"
+
+# 每日自动签到，默认 09:05
+QQMusic-Daily = type=cron,cronexp="{{{minute}}} {{{hour}}} * * *",script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=30,wake-system=true,argument="cookie={{{cookie}}}&protocol={{{protocol}}}&notify={{{notify}}}"
+
+[MITM]
+hostname = %APPEND% u.y.qq.com, u6.y.qq.com
