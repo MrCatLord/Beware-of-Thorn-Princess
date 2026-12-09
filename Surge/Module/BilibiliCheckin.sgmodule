@@ -1,11 +1,15 @@
 #!name=B站每日签到
-#!desc=每日自动完成登录/观看/分享/投币经验任务。先开启抓取开关，打开B站登录一次抓Cookie，之后可关闭开关。
+#!desc=每日登录/观看/分享/投币经验任务，支持直播签到和大会员任务。先开启获取Cookie，获取成功后可关闭。投币数量可设置为0以关闭投币。
 #!author=MrCat
+#!arguments=CaptureCookie:true,CoinCount:5,Notify:true,LiveSign:true,Silver2Coin:true,VipTasks:true,CronTime:0 9 * * *
+#!arguments-desc=CaptureCookie：true开启获取Cookie，false关闭获取但保留签到。CoinCount：每日目标投币数量0-5，默认5会消耗账号硬币，0关闭投币。Notify：是否通知（脚本手动测试会强制通知）。LiveSign：直播签到。Silver2Coin：银瓜子兑换相关功能。VipTasks：大会员任务。开关均使用true/false。CronTime：五字段Cron表达式，默认每天09:00；每天08:30填写30 8 * * *。
 
 [Script]
-B站抓Cookie = type=http-request, pattern=https?:\/\/.*\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, requires-body=false, timeout=10, argument=CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}&LiveSign={{{LiveSign}}}&Silver2Coin={{{Silver2Coin}}}&VipTasks={{{VipTasks}}}
+# 获取Cookie
+B站抓Cookie = type=http-request, pattern=https?:\/\/.*\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, requires-body=false, timeout=10, argument="CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}&LiveSign={{{LiveSign}}}&Silver2Coin={{{Silver2Coin}}}&VipTasks={{{VipTasks}}}"
 
-B站每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, timeout=60, wake-system=1, argument=CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}&LiveSign={{{LiveSign}}}&Silver2Coin={{{Silver2Coin}}}&VipTasks={{{VipTasks}}}
+# 每日任务
+B站每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, timeout=60, wake-system=true, argument="CaptureCookie={{{CaptureCookie}}}&CoinCount={{{CoinCount}}}&Notify={{{Notify}}}&LiveSign={{{LiveSign}}}&Silver2Coin={{{Silver2Coin}}}&VipTasks={{{VipTasks}}}"
 
 [MITM]
 hostname = %APPEND% *.bilibili.com
