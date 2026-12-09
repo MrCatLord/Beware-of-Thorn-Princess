@@ -1,5 +1,7 @@
 #!name=QQ音乐每日签到
-#!desc=自动获取并验证QQ音乐普通签到请求，支持关闭获取、选择接口、修改签到时间。需要 MITM；单账号。
+#!desc=自动获取并验证QQ音乐普通签到请求，支持关闭获取、选择接口、修改签到时间。需要MITM；单账号。
+#!arguments=cookie:auto,hour:9,minute:5,protocol:auto,notify:true
+#!arguments-desc=cookie：auto为验证成功后自动停止获取，true为持续获取或重新获取，false为关闭获取但保留签到。hour：签到小时0-23。minute：签到分钟0-59。protocol：auto自动识别，modern新日签，legacy旧积分。notify：true开启通知，false关闭通知。
 
 [Script]
 # 获取QQ音乐签到请求
