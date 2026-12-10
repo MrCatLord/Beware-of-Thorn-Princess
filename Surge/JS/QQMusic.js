@@ -1,10 +1,12 @@
 /*
  * QQ 音乐普通每日积分签到
  * 模块参数：cookie=auto/true/false、protocol=auto/modern/legacy、notify=true/false。
- * cookie=auto 在手动签到响应确认后停止获取；cookie=true 可重新获取。
+ * cookie=auto 持续获取至签到验证成功；true持续获取；false停止获取。
+ * 普通主页请求可保存凭据；捕获到带身份的comm.authst时可尝试构造较新日签。
+ * 构造请求不生成客户端签名，接口若强制签名可能失败。
  * 支持 music.actCenter.DaysignactSvr / doSignIn 与旧积分接口。
  * 保存并重放真实请求，不自动构造登录或签名。
- * 抓取：登录 QQ 音乐后手动签到一次；定时：每天 09:05。
+ * 抓取：登录后打开QQ音乐主页/我的页并刷新，不需要手动签到。
  * 单账号；新抓取会覆盖旧账号。凭据仅写入 Surge 本地存储。
  * 参考接口：https://github.com/chavyleung/scripts/tree/master/qqmusic
  * 原实现已于 2020 年停止维护；未验证当前客户端真实账号。
@@ -13,6 +15,9 @@
   'use strict';
   const TITLE = 'QQ 音乐签到';
   const KEY = 'minis.qqmusic.checkin.v1';
+  const CREDENTIAL = 'minis.qqmusic.credentials.v2';
+  const HOMELOCK = 'minis.qqmusic.capture.lock.v2';
+  const HOMES = /^https:\/\/(?:[a-z0-9-]+\.)*y\.qq\.com(?::443)?\//i;
   const PROTOCOLS = [
     { module: 'UserGrow.UserGrowScore', method: 'receive_score', field: 'retCode', duplicate: 40001 },
     { module: 'music.actCenter.DaysignactSvr', method: 'doSignIn', field: 'code', duplicate: 2 }
@@ -23,7 +28,7 @@
       return rpc && rpc.module === p.module && rpc.method === p.method;
     })[0];
   }
-  const LOCK = 'minis.qqmusic.capture.lock.v1';
+  const LOCK = HOMELOCK;
   let ended = false;
   let settings = null;
   function argumentsConfig() {
@@ -35,7 +40,7 @@
       const key = decodeURIComponent(pair.slice(0, index));
       args[key] = decodeURIComponent(pair.slice(index + 1));
     });
-    const config = { cookie: args.cookie || 'auto', protocol: args.protocol || 'auto', notify: args.notify || 'true', diagnostic: args.diagnostic || 'false', action: args.action || 'run' };
+    const config = { cookie: args.cookie || 'true', protocol: args.protocol || 'auto', notify: args.notify || 'true', diagnostic: args.diagnostic || 'false', action: args.action || 'run' };
     if (['auto', 'true', 'false'].indexOf(config.cookie) < 0 ||
         ['auto', 'modern', 'legacy'].indexOf(config.protocol) < 0 ||
         ['true', 'false'].indexOf(config.notify) < 0 ||
@@ -85,7 +90,8 @@
     const usable = object(saved) && saved.version === 1 && ENDPOINT.test(saved.url || '') &&
       object(saved.headers) && rpc && rpc.keys.length === 1 && rpc.targets.length === 1 && saved.responseKey === rpc.targets[0];
     const locked = $persistentStore.read(LOCK) === 'true';
-    const message = 'cookie=' + settings.cookie + '；protocol=' + settings.protocol +
+    const cred = readJSON(CREDENTIAL);
+    const message = '主页凭据=' + (object(cred) ? (strongComm(cred.comm) ? 'comm已保存' : 'Cookie已保存') : '未获取') + '；cookie=' + settings.cookie + '；protocol=' + settings.protocol +
       '；自动锁=' + (locked ? '已锁定' : '未锁定') +
       '；签到请求=' + (usable ? '已保存（不代表仍有效）' : '无可用记录') +
       '。重新获取请设 cookie=true。本次只检查状态，未联网签到。';
@@ -137,11 +143,74 @@
     });
     return result;
   }
+  function readJSON(key) {
+    try { return JSON.parse($persistentStore.read(key) || 'null'); } catch (_) { return null; }
+  }
+  function cookieInfo(headers) {
+    let text = '';
+    Object.keys(headers || {}).forEach(function (name) {
+      if (name.toLowerCase() === 'cookie' && typeof headers[name] === 'string') text = headers[name];
+    });
+    const fields = {};
+    text.split(';').forEach(function (part) {
+      const i = part.indexOf('=');
+      if (i > 0) fields[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+    });
+    const token = fields.qm_keyst || fields.qqmusic_key || fields.music_key || '';
+    const id = fields.qqmusic_uin || fields.uin || '';
+    return { text: text, token: token, id: String(id).replace(/^o(?=\d)/, '') };
+  }
+  function commIdentity(comm) {
+    if (!object(comm)) return '';
+    const id = comm.qq || comm.uin || '';
+    return String(id).replace(/^o(?=\d)/, '');
+  }
+  function strongComm(comm) {
+    return object(comm) && typeof comm.authst === 'string' && comm.authst.length > 0 &&
+      comm.authst !== '0' && /^\d+$/.test(commIdentity(comm)) && Number(commIdentity(comm)) > 0;
+  }
+  function saveHomeCredential(request, payload) {
+    if (!HOMES.test(request.url || '')) return false;
+    const info = cookieInfo(request.headers);
+    const comm = payload && object(payload.comm) ? payload.comm : null;
+    const strong = strongComm(comm);
+    if (!strong && (!info.token || info.token === '0')) {
+      trace('主页请求未携带可识别的音乐登录凭据；未保存游客Cookie。');
+      return false;
+    }
+    const previous = readJSON(CREDENTIAL);
+    // 已存完整comm时，相同Cookie的后续普通请求不降低为Cookie-only。
+    if (!strong && object(previous) && strongComm(previous.comm) && previous.cookie === info.text) return true;
+    const data = { version: 2, cookie: info.text, comm: strong ? comm : null,
+      identity: strong ? commIdentity(comm) : info.id, capturedAt: new Date().toISOString() };
+    const unchanged = object(previous) && previous.cookie === data.cookie && JSON.stringify(previous.comm) === JSON.stringify(data.comm);
+    if (unchanged) return true;
+    if (!$persistentStore.write(JSON.stringify(data), CREDENTIAL)) {
+      notify('登录凭据保存失败', '请检查Surge本地存储后重新打开QQ音乐。');
+      return false;
+    }
+    record(strong ? '已从普通请求保存comm登录凭据。' : '已从普通请求保存音乐Cookie。');
+    // 首次获取或认证内容变化时通知，不输出任何凭据值。
+    notify(strong ? '主页登录凭据已获取' : '主页Cookie已获取', strong ?
+      '不需要再次手动签到。可运行QQMusic-Daily尝试普通日签；该接口若要求新签名仍可能失败。' :
+      'Cookie已单独保存，不需要点击签到。目前尚缺可用于构造日签的comm登录信息；请打开主页/我的页刷新。');
+    return true;
+  }
+  function generatedRequest(cred) {
+    if (!object(cred) || !strongComm(cred.comm)) return null;
+    const headers = { 'Content-Type': 'application/json' };
+    if (cred.cookie) headers.Cookie = cred.cookie;
+    return { version: 1, url: 'https://u.y.qq.com/cgi-bin/musicu.fcg', headers: headers,
+      body: JSON.stringify({ comm: cred.comm, req_0: { module: 'music.actCenter.DaysignactSvr', method: 'doSignIn', param: { date: '' } } }),
+      responseKey: 'req_0', capturedAt: cred.capturedAt, generated: true };
+  }
   function capture(request) {
     if (!captureEnabled()) return skip(settings.cookie === 'false' ? 'cookie=false，获取已关闭。' : 'cookie=auto 且自动锁已开启；重新获取请设 cookie=true。');
-    if (!ENDPOINT.test(request.url || '')) return skip('URL不匹配支持的网关路径。');
-    if (String(request.method).toUpperCase() !== 'POST') return skip('不是POST请求；当前只支持POST签到请求。');
+    if (!HOMES.test(request.url || '')) return skip('非QQ音乐域名。');
     const body = parseBody(request.body);
+    saveHomeCredential(request, body);
+    if (!ENDPOINT.test(request.url || '')) return done();
+    if (String(request.method).toUpperCase() !== 'POST') return done();
     if (!body) return skip(typeof request.body !== 'string' || !request.body.trim() ? '请求体为空或不是字符串。检查requires-body及是否为二进制传输。' : '请求体不是支持的JSON或表单data格式。');
     const rpc = operation(body);
     if (!rpc.targets.length) return skip('请求可解析，但不含两种已适配签到RPC；检测到RPC数量=' + rpc.keys.length + '。普通页面请求不会保存为签到请求。');
@@ -191,7 +260,7 @@
     if (settings.cookie === 'false') return '';
     saved.verified = true;
     saved.verifiedAt = new Date().toISOString();
-    if (!$persistentStore.write(JSON.stringify(saved), KEY)) return '验证状态保存失败。';
+    if (!saved.generated && !$persistentStore.write(JSON.stringify(saved), KEY)) return '验证状态保存失败。';
     if (settings.cookie === 'auto') {
       return $persistentStore.write('true', LOCK) ? '已自动停止获取，定时签到保持启用。' : '自动停止获取失败，可将 cookie 改为 false。';
     }
@@ -224,15 +293,33 @@
     done();
   }
   function run() {
-    const raw = $persistentStore.read(KEY);
-    if (!raw) {
-      notify('尚未获取签到请求', '启用模块及 MITM，登录 QQ 音乐后手动签到一次，再运行此任务。');
-      return done();
+    const cred = readJSON(CREDENTIAL);
+    let saved = readJSON(KEY);
+    let useGenerated = !saved;
+    if (object(cred) && saved) {
+      const oldBody = parseBody(saved.body);
+      const oldCookie = cookieInfo(saved.headers).text;
+      if (strongComm(cred.comm)) {
+        const oldComm = oldBody && oldBody.comm;
+        // 不将新账号/新token拼接到旧签名请求。改为独立构造新日签。
+        useGenerated = !strongComm(oldComm) || commIdentity(oldComm) !== commIdentity(cred.comm) || oldComm.authst !== cred.comm.authst;
+      } else if (cred.cookie && oldCookie !== cred.cookie) {
+        notify('Cookie已获取，不能复用旧签到请求', '新旧凭据不同，为避免跨账号操作，需继续打开主页/我的页获取comm登录字段。');
+        return done();
+      }
     }
-    let saved;
-    try { saved = JSON.parse(raw); } catch (_) {
-      notify('保存的数据损坏', '请重新打开 QQ 音乐并手动签到以更新。');
-      return done();
+    if (useGenerated) {
+      if (settings.protocol === 'legacy') {
+        notify('旧接口需要原始请求', '主页凭据构造目前只支持modern日签，请将protocol设为auto或modern。');
+        return done();
+      }
+      saved = generatedRequest(cred);
+      if (!saved) {
+        notify(object(cred) ? 'Cookie已获取，日签凭据尚不完整' : '尚未获取登录凭据',
+          '无需再次手动签到。请启用cookie=true并登录后刷新主页/我的页；需捕获带账号身份的comm.authst才能构造日签。');
+        return done();
+      }
+      record('使用主页comm尝试较新普通日签；未生成客户端签名。');
     }
     const payload = object(saved) ? parseBody(saved.body) : null;
     const rpc = payload ? operation(payload) : null;
