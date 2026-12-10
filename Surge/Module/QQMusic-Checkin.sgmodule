@@ -1,17 +1,17 @@
 #!name=QQ音乐每日签到
 #!desc=QQ音乐定时签到脚本
-#!arguments=cookie:true,hour:9,minute:5,protocol:auto,notify:true,diagnostic:false
-#!arguments-desc=cookie：true持续获取（默认），false停止获取但保留签到，auto在签到验证成功后停止。hour：小时0-23，minute：分钟0-59，使用设备本地时间。protocol：auto自动，modern新日签，legacy旧积分；主页凭据构造只支持新日签。notify：true通知/false静默。diagnostic：true记录不含凭据的排查日志。
+#!arguments=CaptureCookie:true,SignHour:9,SignMinute:5
+#!arguments-desc=CaptureCookie：true开启Cookie获取，false关闭获取但保留每日签到。SignHour：签到小时，填0-23。SignMinute：签到分钟，填0-59。使用设备本地时间，默认每天09:05；例如08:30，小时填8、分钟填30。修改后保存并重载配置。
 
 [Script]
-# CGI请求在主页规则之前，以便只为小型签到API缓冲请求体
+# CGI请求获取登录信息及单项签到请求，必须放在通用Cookie规则之前
 QQMusic-CGI = type=http-request,pattern=^https://(?:u|u6)\.y\.qq\.com/cgi-bin/music[us]\.fcg(?:\?|$),requires-body=true,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=10,argument="CaptureCookie={{{CaptureCookie}}}"
 
-# 主页Cookie获取，不读取/缓冲请求体
+# 主页Cookie获取，不读取请求体
 QQMusic-Cookie = type=http-request,pattern=^https://(?:[a-z0-9-]+\.)*y\.qq\.com(?::443)?/,requires-body=false,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=10,argument="CaptureCookie={{{CaptureCookie}}}"
 
-# 每日签到，默认设备时间09:00
-QQMusic-Daily = type=cron,cronexp="{{{CronTime}}}",script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=30,wake-system=true
+# 每日签到，时间由模块参数设置
+QQMusic-Daily = type=cron,cronexp="{{{SignMinute}}} {{{SignHour}}} * * *",script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=30,wake-system=true
 
 [MITM]
 hostname = %APPEND% y.qq.com, *.y.qq.com
