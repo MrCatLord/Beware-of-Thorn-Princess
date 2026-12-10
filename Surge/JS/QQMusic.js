@@ -2,11 +2,6 @@
  * QQ音乐每日签到 
  * - 模块参数（Surge 里 模块 → QQ音乐每日签到 → 编辑参数）：Capture / Notify / SignMode / CronTime
  * - SignMode 新增：both=积分和绿钻都签（默认）/ score=只签积分 / lvz=只签绿钻成长值。
- *   为此抓取改成双槽存储：积分请求存 score 槽、绿钻请求存 lvz 槽，互不覆盖（v1 是最后抓到的覆盖前一个）。
- *   v1 已存的老数据会自动迁移进对应槽，不用重新抓。
- * - 编辑器里运行没有模块参数时，用下方 CONFIG 的默认值，改 CONFIG 一样生效。
- *
- * 原理（v1 起）：抓取后原样重放，不自己拼接口参数。
  * QQ音乐有两套签到：1) 积分签到 POST u.y.qq.com/cgi-bin/musicu.fcg，body 带 receive_score
  * （每月首签 MonthScore），返回 req_0.data.retCode=0 成功 / 40001 重复，字段 totalDays/todayScore/tomrrowScore；
  * 2) 绿钻成长值签到 POST u6.y.qq.com/cgi-bin/musics.fcg?_webcgikey=EveryDaySignLvzScore，URL 带 sign 签名
