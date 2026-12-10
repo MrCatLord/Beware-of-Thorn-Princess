@@ -35,10 +35,12 @@
       const key = decodeURIComponent(pair.slice(0, index));
       args[key] = decodeURIComponent(pair.slice(index + 1));
     });
-    const config = { cookie: args.cookie || 'auto', protocol: args.protocol || 'auto', notify: args.notify || 'true' };
+    const config = { cookie: args.cookie || 'auto', protocol: args.protocol || 'auto', notify: args.notify || 'true', diagnostic: args.diagnostic || 'false', action: args.action || 'run' };
     if (['auto', 'true', 'false'].indexOf(config.cookie) < 0 ||
         ['auto', 'modern', 'legacy'].indexOf(config.protocol) < 0 ||
-        ['true', 'false'].indexOf(config.notify) < 0) throw new Error('argument');
+        ['true', 'false'].indexOf(config.notify) < 0 ||
+        ['true', 'false'].indexOf(config.diagnostic) < 0 ||
+        ['run', 'status'].indexOf(config.action) < 0) throw new Error('argument');
     return config;
   }
   function accepted(spec) {
@@ -71,6 +73,26 @@
     $notification.post(TITLE, title, text || '');
   }
   function record(message) { console.log('[' + TITLE + '] ' + message); }
+  function trace(message) {
+    if (settings && settings.diagnostic === 'true') record('获取诊断：' + message);
+  }
+  function skip(message) { trace(message); return done(); }
+  function statusOnly() {
+    let saved;
+    try { saved = JSON.parse($persistentStore.read(KEY) || 'null'); } catch (_) {}
+    const payload = object(saved) ? parseBody(saved.body) : null;
+    const rpc = payload ? operation(payload) : null;
+    const usable = object(saved) && saved.version === 1 && ENDPOINT.test(saved.url || '') &&
+      object(saved.headers) && rpc && rpc.keys.length === 1 && rpc.targets.length === 1 && saved.responseKey === rpc.targets[0];
+    const locked = $persistentStore.read(LOCK) === 'true';
+    const message = 'cookie=' + settings.cookie + '；protocol=' + settings.protocol +
+      '；自动锁=' + (locked ? '已锁定' : '未锁定') +
+      '；签到请求=' + (usable ? '已保存（不代表仍有效）' : '无可用记录') +
+      '。重新获取请设 cookie=true。本次只检查状态，未联网签到。';
+    record(message);
+    $notification.post(TITLE, '获取状态', message);
+    done();
+  }
   function object(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
   }
@@ -116,15 +138,17 @@
     return result;
   }
   function capture(request) {
-    if (!captureEnabled()) return done();
-    if (!ENDPOINT.test(request.url || '') || String(request.method).toUpperCase() !== 'POST') return done();
+    if (!captureEnabled()) return skip(settings.cookie === 'false' ? 'cookie=false，获取已关闭。' : 'cookie=auto 且自动锁已开启；重新获取请设 cookie=true。');
+    if (!ENDPOINT.test(request.url || '')) return skip('URL不匹配支持的网关路径。');
+    if (String(request.method).toUpperCase() !== 'POST') return skip('不是POST请求；当前只支持POST签到请求。');
     const body = parseBody(request.body);
-    if (!body) return done();
+    if (!body) return skip(typeof request.body !== 'string' || !request.body.trim() ? '请求体为空或不是字符串。检查requires-body及是否为二进制传输。' : '请求体不是支持的JSON或表单data格式。');
     const rpc = operation(body);
-    if (!rpc.targets.length) return done();
-    if (!accepted(protocol(body[rpc.targets[0]]))) return done();
+    if (!rpc.targets.length) return skip('请求可解析，但不含两种已适配签到RPC；检测到RPC数量=' + rpc.keys.length + '。普通页面请求不会保存为签到请求。');
+    if (!accepted(protocol(body[rpc.targets[0]]))) return skip('检测到签到接口，但与protocol参数不符；尝试protocol=auto。');
     // 签名可能覆盖整个请求，既不拆分批量请求，也不重放其他业务操作。
     if (rpc.keys.length !== 1 || rpc.targets.length !== 1) {
+      trace('签到与其他RPC合并，拒绝整批重放。');
       notify('未保存：签到与其他操作合并', '当前请求包含多个业务操作，无法安全单独重放。请尝试重新打开签到页；仍如此则需适配该版本。');
       return done();
     }
@@ -139,6 +163,7 @@
       capturedAt: new Date().toISOString()
     };
     if (!$persistentStore.write(JSON.stringify(data), KEY)) {
+      trace('持久化保存失败。');
       notify('保存失败', 'Surge 本地存储写入失败，请检查后重试。');
       return done();
     }
@@ -173,11 +198,12 @@
     return '持续获取已开启；可将 cookie 改为 false 关闭。';
   }
   function captureResponse(request, response) {
-    if (!captureEnabled() || !ENDPOINT.test(request.url || '')) return done();
+    if (!captureEnabled()) return skip('响应验证已关闭或auto已锁定。');
+    if (!ENDPOINT.test(request.url || '')) return skip('响应URL不匹配。');
     let saved;
     try { saved = JSON.parse($persistentStore.read(KEY) || 'null'); } catch (_) { return done(); }
     // 响应阶段无法访问原始请求体，用 Surge 的请求 ID 精确关联。
-    if (!object(saved) || !saved.requestId || saved.requestId !== request.id || saved.url !== request.url) return done();
+    if (!object(saved) || !saved.requestId || saved.requestId !== request.id || saved.url !== request.url) return skip('本响应不对应最后保存的签到请求，或缺少请求ID；普通响应会正常跳过。');
     const body = parseBody(saved.body);
     const spec = body && protocol(body[saved.responseKey]);
     if (!spec || !accepted(spec)) return done();
@@ -273,6 +299,8 @@
   }
   try {
     settings = argumentsConfig();
+    trace('脚本已触发；阶段=' + (typeof $response !== 'undefined' ? '响应' : typeof $request !== 'undefined' ? '请求' : '手动或定时') + '；cookie=' + settings.cookie + '；protocol=' + settings.protocol);
+    if (typeof $request === 'undefined' && settings.action === 'status') return statusOnly();
     if (typeof $response !== 'undefined' && typeof $request !== 'undefined') captureResponse($request, $response);
     else if (typeof $request !== 'undefined') capture($request);
     else run();
