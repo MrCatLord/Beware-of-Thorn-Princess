@@ -1,7 +1,20 @@
 /**
- * QQ音乐每日签到 
+ * QQ音乐每日签到 v1.2 - Surge 单文件（抓签到请求 + 定时重放签到 + 编辑器手动运行）
+ *
+ * v1.2 改动（针对真机抓不到、且全程无通知的反馈）：
+ * - 抓取脚本只要被触发，哪怕没识别出签到字段，也会发一条诊断通知（单独限频 5 分钟），
+ *   并把命中的 URL 和 body 前 200 字打进日志——用来区分「脚本根本没被触发」和「触发了但字段对不上」。
+ * - 命中签到请求但缺 Cookie 头时也发诊断通知，不再只写日志。
+ * - detectKind 放宽：body 带 UserGrow / LvzScore / SignIn 相关字段也算命中候选。
+ *
+ * v1.1 改动：参数全部可编辑。
  * - 模块参数（Surge 里 模块 → QQ音乐每日签到 → 编辑参数）：Capture / Notify / SignMode / CronTime
  * - SignMode 新增：both=积分和绿钻都签（默认）/ score=只签积分 / lvz=只签绿钻成长值。
+ *   为此抓取改成双槽存储：积分请求存 score 槽、绿钻请求存 lvz 槽，互不覆盖（v1 是最后抓到的覆盖前一个）。
+ *   v1 已存的老数据会自动迁移进对应槽，不用重新抓。
+ * - 编辑器里运行没有模块参数时，用下方 CONFIG 的默认值，改 CONFIG 一样生效。
+ *
+ * 原理（v1 起）：抓取后原样重放，不自己拼接口参数。
  * QQ音乐有两套签到：1) 积分签到 POST u.y.qq.com/cgi-bin/musicu.fcg，body 带 receive_score
  * （每月首签 MonthScore），返回 req_0.data.retCode=0 成功 / 40001 重复，字段 totalDays/todayScore/tomrrowScore；
  * 2) 绿钻成长值签到 POST u6.y.qq.com/cgi-bin/musics.fcg?_webcgikey=EveryDaySignLvzScore，URL 带 sign 签名
@@ -63,6 +76,13 @@ function notifyThrottled(title, body) {
   write(String(Date.now()), K_LAST_NOTIFY);
   notify(title, body);
 }
+var K_LAST_DIAG = "qqmusic_last_diag";
+function notifyDiag(body) {
+  var last = parseInt(read(K_LAST_DIAG) || "0", 10) || 0;
+  if (Date.now() - last < NOTIFY_GAP) { console.log("[QQ音乐签到] 诊断通知限频中，跳过"); return; }
+  write(String(Date.now()), K_LAST_DIAG);
+  notify("QQ音乐签到诊断", body);
+}
 
 // ---------- 参数合并：CONFIG 默认值 < 模块 $argument ----------
 function buildCfg() {
@@ -108,8 +128,10 @@ console.log("[QQ音乐签到] 参数 Capture=" + CFG.capture + " Notify=" + CFG.
 function detectKind(url, body) {
   var b = String(body || ""), u = String(url || "");
   if (u.indexOf("EveryDaySign") >= 0 || b.indexOf("EveryDaySign") >= 0) return "lvz";
+  if (b.indexOf("LvzScore") >= 0 || b.indexOf("SignLvz") >= 0) return "lvz";
   if (b.indexOf("receive_score") >= 0) return "score";
   if (b.indexOf("MonthScore") >= 0) return "score";
+  if (b.indexOf("UserGrowScore") >= 0 || b.indexOf("UserGrow") >= 0) return "score";
   return "";
 }
 function kindName(kind) { return kind === "lvz" ? "绿钻成长值" : "积分"; }
@@ -134,9 +156,14 @@ function doCapture() {
   var body = (typeof $request !== "undefined" && $request && $request.body) ? String($request.body) : "";
   var headers = (typeof $request !== "undefined" && $request && $request.headers) ? $request.headers : null;
   var kind = detectKind(url, body);
-  if (!kind) { console.log("[QQ音乐签到] 非签到请求，放行"); return done({}); }
+  if (!kind) {
+    console.log("[QQ音乐签到] 非签到请求，放行 url=" + url + " body前200=" + body.slice(0, 200));
+    notifyDiag("抓取脚本有被触发，但这个请求没识别出签到字段。\nURL: " + url.slice(0, 120) + "\nbody前120字: " + body.slice(0, 120) + "\n把这条通知截图发我，我按真实字段改识别规则。注意：今天已经签过到的话，再点签到不会再发签到请求，要等明天未签时抓。");
+    return done({});
+  }
   if (!headers || !headerVal(headers, "Cookie")) {
     console.log("[QQ音乐签到] 命中签到请求但没有 Cookie 头，不保存");
+    notifyDiag("命中了" + kindName(kind) + "签到请求，但请求头里没有 Cookie，没保存。多半是 MITM 没解密成功，检查 Surge 的 MITM 证书是否已信任、u.y.qq.com / u6.y.qq.com 是否在解密名单里。");
     return done({});
   }
   var oldBody = read(slotKey(kind, "body")) || "";
