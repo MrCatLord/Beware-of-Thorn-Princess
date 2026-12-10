@@ -1,5 +1,5 @@
 /**
- * QQ音乐每日签到
+ * QQ音乐每日签到 
  * - 模块参数（Surge 里 模块 → QQ音乐每日签到 → 编辑参数）：Capture / Notify / SignMode / CronTime
  * - SignMode 新增：both=积分和绿钻都签（默认）/ score=只签积分 / lvz=只签绿钻成长值。
  *   为此抓取改成双槽存储：积分请求存 score 槽、绿钻请求存 lvz 槽，互不覆盖。
@@ -18,11 +18,11 @@
  * Surge 分流（沿用本机其它签到脚本的规矩，不要改）：
  * 1. $trigger == "editor" / "http-api" -> 手动测，一律走签到，忽略编辑器伪造的模拟 $request
  * 2. $script.type == "http-request"  -> 真实流量，走抓取
- * 3. $script.type == "http-response" -> 真实流量，走手动签到结果反馈（只通知，不改响应）
+ * 3. $script.type == "http-response" -> 直接放行，不做任何提示
  * 4. 其余（cron 定时 / cron 长按手动 / generic） -> 走签到
  * 每种类型都必须调用且只调用一次 $done()；cron 行必须 timeout=60。
  *
- * 存储 key：qqmusic_sign_score_{url,headers,body} / qqmusic_sign_lvz_{url,headers,body} / qqmusic_last_notify
+ * 存储 key：qqmusic_sign_score_{url,headers,body} / qqmusic_sign_lvz_{url,headers,body} / qqmusic_sign_coin_{url,headers,body} / qqmusic_last_notify
  * v1 老 key（qqmusic_sign_url 等）只用于一次性迁移。
  */
 
@@ -30,11 +30,11 @@
 var CONFIG = {
   capture: true, // 抓取开关
   notify: true,  // 是否通知
-  signMode: "both" // both=都签 / score=只积分 / lvz=只绿钻
+  signMode: "both" // both=全部都签 / score=只积分 / lvz=只绿钻 / coin=只金币
 };
 // =======================================
 
-var KINDS = ["score", "lvz"];
+var KINDS = ["score", "lvz", "coin"];
 var K_LAST_NOTIFY = "qqmusic_last_notify";
 var NOTIFY_GAP = 5 * 60 * 1000; // 抓取通知限频：5 分钟最多一条
 
@@ -96,7 +96,7 @@ function buildCfg() {
       });
     }
   }
-  if (["both", "score", "lvz"].indexOf(cfg.signMode) < 0) cfg.signMode = "both";
+  if (["both", "score", "lvz", "coin"].indexOf(cfg.signMode) < 0) cfg.signMode = "both";
   return cfg;
 }
 var CFG = buildCfg();
@@ -118,6 +118,9 @@ console.log("[QQ音乐签到] 参数 Capture=" + CFG.capture + " Notify=" + CFG.
 // ---------- 判断一个请求是不是签到请求 ----------
 function detectKind(url, body) {
   var b = String(body || ""), u = String(url || "");
+  var s = u + " " + b;
+  // 金币签到（实验性）：URL/body 同时出现 Coin/Gold 与 Sign 类字段才算命中，避免误抓普通金币查询
+  if (/coin|gold/i.test(s) && /sign/i.test(s)) return "coin";
   if (u.indexOf("EveryDaySign") >= 0 || b.indexOf("EveryDaySign") >= 0) return "lvz";
   if (b.indexOf("LvzScore") >= 0 || b.indexOf("SignLvz") >= 0) return "lvz";
   if (b.indexOf("receive_score") >= 0) return "score";
@@ -125,7 +128,7 @@ function detectKind(url, body) {
   if (b.indexOf("UserGrowScore") >= 0 || b.indexOf("UserGrow") >= 0) return "score";
   return "";
 }
-function kindName(kind) { return kind === "lvz" ? "绿钻成长值" : "积分"; }
+function kindName(kind) { return kind === "lvz" ? "绿钻成长值" : (kind === "coin" ? "金币" : "积分"); }
 function headerVal(headers, name) {
   if (!headers) return "";
   var keys = Object.keys(headers);
@@ -166,27 +169,8 @@ function doCapture() {
     console.log("[QQ音乐签到] " + kindName(kind) + "请求与已存一致，静默更新");
   } else {
     console.log("[QQ音乐签到] 已保存" + kindName(kind) + "签到请求");
-    notifyThrottled("QQ音乐签到", "已抓到" + kindName(kind) + "签到请求。当前 SignMode=" + CFG.signMode + (CFG.signMode === "both" ? "，两种都抓到才会都签。" : "。") + "抓够了可以在模块参数里把 Capture 关掉。");
+    notifyThrottled("QQ音乐签到", "已抓到" + kindName(kind) + "签到请求。当前 SignMode=" + CFG.signMode + (CFG.signMode === "both" ? "，both 模式下抓到哪个签哪个。" : "。") + "抓够了可以在模块参数里把 Capture 关掉。");
   }
-  return done({});
-}
-
-// ---------- 手动签到反馈（http-response） ----------
-function doCaptureResponse() {
-  try {
-    var kind = "";
-    for (var i = 0; i < KINDS.length; i++) {
-      var s = getSlot(KINDS[i]);
-      if (s && s.url === REQ_URL) { kind = KINDS[i]; break; }
-    }
-    if (!kind) kind = detectKind(REQ_URL, "");
-    if (!kind) return done({});
-    var body = (typeof $response !== "undefined" && $response && $response.body) ? String($response.body) : "";
-    if (!body) return done({});
-    var r = parseSignResult(body, kind);
-    if (r.ok) notify("QQ音乐签到", "手动签到成功（" + kindName(kind) + "）" + (r.detail ? "：" + r.detail : ""));
-    else console.log("[QQ音乐签到] 手动签到响应未判成功：" + r.detail);
-  } catch (e) { console.log("[QQ音乐签到] 反馈异常 " + e); }
   return done({});
 }
 
@@ -234,8 +218,8 @@ function doSign() {
   var wanted = CFG.signMode === "both" ? KINDS : [CFG.signMode];
   wanted.forEach(function (k) { var s = getSlot(k); if (s) targets.push(s); });
   if (!targets.length) {
-    var miss = CFG.signMode === "both" ? "积分和绿钻都" : kindName(CFG.signMode);
-    notify("QQ音乐签到失败", "还没有抓到" + miss + "的签到请求。先开着模块（Capture 打开、MITM 生效），在 QQ音乐 App 里手动签到一次：积分在金币/任务页，绿钻在「我的 → 会员 → 每日签到」。抓到后会自动通知你。");
+    var miss = CFG.signMode === "both" ? "积分、绿钻和金币都" : kindName(CFG.signMode);
+    notify("QQ音乐签到失败", "还没有抓到" + miss + "的签到请求。先开着模块（Capture 打开、MITM 生效），在 QQ音乐 App 里手动签到一次：绿钻在「我的 → 会员 → 每日签到」，金币在金币中心。抓到后会自动通知你。");
     return done();
   }
   var lines = [], failed = false, idx = 0;
@@ -283,7 +267,7 @@ if (IS_MANUAL_EVAL) {
 } else if (SCRIPT_TYPE === "http-request") {
   doCapture();
 } else if (SCRIPT_TYPE === "http-response") {
-  doCaptureResponse();
+  done({}); // 手动签到提示已关闭：直接放行，不通知、不改响应
 } else {
   doSign();
 }
