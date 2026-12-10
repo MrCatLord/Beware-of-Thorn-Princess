@@ -1,17 +1,12 @@
 #!name=QQ音乐每日签到
-#!desc=QQ音乐定时签到脚本
-#!arguments=CaptureCookie:true,SignHour:9,SignMinute:5
-#!arguments-desc=CaptureCookie：true开启Cookie获取，false关闭获取但保留每日签到。SignHour：签到小时，填0-23。SignMinute：签到分钟，填0-59。使用设备本地时间，默认每天09:05；例如08:30，小时填8、分钟填30。修改后保存并重载配置。
+#!desc=积分签到+绿钻每日签到
+#!arguments=Capture:true,Notify:true,SignMode:both,CronTime:5 9 * * *
+#!arguments-desc=Capture: 是否开启抓取签到请求 (true/false，抓到后可改为false；关掉后 Cookie 过期无法自动刷新，过期时重新打开再手动签一次)\nNotify: 是否发送通知 (true/false)\nSignMode: 签到类型 both=积分+绿钻都签 / score=只签积分 / lvz=只签绿钻成长值\nCronTime: 定时签到时间，默认每天 09:05
 
 [Script]
-# CGI请求获取登录信息及单项签到请求，必须放在通用Cookie规则之前
-QQMusic-CGI = type=http-request,pattern=^https://(?:u|u6)\.y\.qq\.com/cgi-bin/music[us]\.fcg(?:\?|$),requires-body=true,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=10,argument="CaptureCookie={{{CaptureCookie}}}"
-
-# 主页Cookie获取，不读取请求体
-QQMusic-Cookie = type=http-request,pattern=^https://(?:[a-z0-9-]+\.)*y\.qq\.com(?::443)?/,requires-body=false,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=10,argument="CaptureCookie={{{CaptureCookie}}}"
-
-# 每日签到，时间由模块参数设置
-QQMusic-Daily = type=cron,cronexp="{{{SignMinute}}} {{{SignHour}}} * * *",script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,timeout=30,wake-system=true
+QQ音乐抓签到请求 = type=http-request, pattern=https?:\/\/(u|u6)\.y\.qq\.com\/cgi-bin\/music[us]\.fcg, script-path=qqmusic.js, requires-body=true, timeout=10, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
+QQ音乐手动签到反馈 = type=http-response, pattern=https?:\/\/(u|u6)\.y\.qq\.com\/cgi-bin\/music[us]\.fcg, script-path=qqmusic.js, requires-body=true, timeout=10, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
+QQ音乐每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=qqmusic.js, timeout=60, wake-system=1, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
 
 [MITM]
-hostname = %APPEND% y.qq.com, *.y.qq.com
+hostname = %APPEND% u.y.qq.com, u6.y.qq.com
