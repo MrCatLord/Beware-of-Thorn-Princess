@@ -1,230 +1,276 @@
-/*
- * QQ Music 签到
- * 唯一模块开关 CaptureCookie=true/false，签到时间由CronTime设置。
- * CGI请求可读取comm和单项签到模板；主页请求仅读取Cookie请求头，不缓冲请求体。
- * Cookie和comm按同一账号ID+音乐令牌匹配；裸Cookie不冒充已认证账号。
- * 获取通知每天最多一次，签到结果每天最多一次；重复请求不重复写存储。
- * 先原样重放当前账号捕获的单项签到请求；无模板时尝试公开Web doSignIn格式。
- * 不生成QQ Music客户端签名；真实当前账号/客户端仍需实测。
- * 凭据、请求体、令牌和原始响应不写日志或通知。
+/**
+ * QQ音乐每日签到 
+ * - 模块参数（Surge 里 模块 → QQ音乐每日签到 → 编辑参数）：Capture / Notify / SignMode / CronTime
+ * - SignMode 新增：both=积分和绿钻都签（默认）/ score=只签积分 / lvz=只签绿钻成长值。
+ *   为此抓取改成双槽存储：积分请求存 score 槽、绿钻请求存 lvz 槽，互不覆盖（v1 是最后抓到的覆盖前一个）。
+ *   v1 已存的老数据会自动迁移进对应槽，不用重新抓。
+ * - 编辑器里运行没有模块参数时，用下方 CONFIG 的默认值，改 CONFIG 一样生效。
+ *
+ * 原理（v1 起）：抓取后原样重放，不自己拼接口参数。
+ * QQ音乐有两套签到：1) 积分签到 POST u.y.qq.com/cgi-bin/musicu.fcg，body 带 receive_score
+ * （每月首签 MonthScore），返回 req_0.data.retCode=0 成功 / 40001 重复，字段 totalDays/todayScore/tomrrowScore；
+ * 2) 绿钻成长值签到 POST u6.y.qq.com/cgi-bin/musics.fcg?_webcgikey=EveryDaySignLvzScore，URL 带 sign 签名
+ * （对 body 算的，原样重放依然有效）。你在 App 里手动签一次，脚本存下那次 url/headers/body，之后定时重放。
+ *
+ * ⚠️ 未真机验证前不要当已完成：网传“积分任务已下架”指金币任务页那套；App 里找不到积分入口就用
+ * 绿钻入口（我的 → 会员/绿钻 → 每日签到）手动签一次抓取。重放报登录/签名失效多半是 Cookie 过期，
+ * 重新打开 App 手动签一次即刷新对应槽。
+ *
+ * Surge 分流（沿用本机其它签到脚本的规矩，不要改）：
+ * 1. $trigger == "editor" / "http-api" -> 手动测，一律走签到，忽略编辑器伪造的模拟 $request
+ * 2. $script.type == "http-request"  -> 真实流量，走抓取
+ * 3. $script.type == "http-response" -> 真实流量，走手动签到结果反馈（只通知，不改响应）
+ * 4. 其余（cron 定时 / cron 长按手动 / generic） -> 走签到
+ * 每种类型都必须调用且只调用一次 $done()；cron 行必须 timeout=60。
+ *
+ * 存储 key：qqmusic_sign_score_{url,headers,body} / qqmusic_sign_lvz_{url,headers,body} / qqmusic_last_notify
+ * v1 老 key（qqmusic_sign_url 等）只用于一次性迁移。
  */
-(function () {
-  'use strict';
-  const TITLE = 'QQ音乐签到';
-  const ACCOUNT_KEY = 'qqmusic.account.v5';
-  const COOKIE_KEY = 'qqmusic.cookie.v5';
-  const NOTICE_KEY = 'qqmusic.notice.v5';
-  const QQ_HOST = /^https:\/\/(?:[a-z0-9-]+\.)*y\.qq\.com(?::443)?\//i;
-  const GATE = /^https:\/\/(?:u|u6)\.y\.qq\.com(?::443)?\/cgi-bin\/music[us]\.fcg(?:\?|$)/i;
-  const DAILY_MODULE = 'music.actCenter.DaysignactSvr';
-  let finished = false;
-  function done() { if (!finished) { finished = true; $done({}); } }
-  function log(text) { console.log('[QQ音乐] ' + text); }
-  function obj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
-  function read(key) { try { return $persistentStore.read(key); } catch (_) { return null; } }
-  function readJSON(key) { try { return JSON.parse(read(key) || 'null'); } catch (_) { return null; } }
-  function writeJSON(key, value) { try { return $persistentStore.write(JSON.stringify(value), key); } catch (_) { return false; } }
-  function normalizeObject(value) {
-    if (Array.isArray(value)) return value.map(normalizeObject);
-    if (!obj(value)) return value;
-    const out = {};
-    Object.keys(value).sort().forEach(function (key) {
-      if (key !== 'traceid' && key !== 'sid' && key !== 'uid' && key !== 'guid' && key !== 'OpenUDID' && key !== 'OpenUDID2') out[key] = normalizeObject(value[key]);
-    });
-    return out;
+
+// ================= 配置（无模块参数时的默认值，编辑器运行改这里） =================
+var CONFIG = {
+  capture: true, // 抓取开关
+  notify: true,  // 是否通知
+  signMode: "both" // both=都签 / score=只积分 / lvz=只绿钻
+};
+// =======================================
+
+var KINDS = ["score", "lvz"];
+var K_LAST_NOTIFY = "qqmusic_last_notify";
+var NOTIFY_GAP = 5 * 60 * 1000; // 抓取通知限频：5 分钟最多一条
+
+function slotKey(kind, part) { return "qqmusic_sign_" + kind + "_" + part; }
+
+// ---------- 启动诊断 ----------
+var TRIGGER = (typeof $trigger !== "undefined" && $trigger) ? String($trigger) : "";
+var SCRIPT_TYPE = (typeof $script !== "undefined" && $script && $script.type) ? String($script.type) : "";
+var REQ_URL = (typeof $request !== "undefined" && $request && $request.url) ? String($request.url) : "";
+console.log("[QQ音乐签到] 启动 trigger=" + (TRIGGER || "<无>") + " script.type=" + (SCRIPT_TYPE || "<无>") + " request.url=" + (REQ_URL || "<无>"));
+
+// ---------- 基础工具 ----------
+var _done = false;
+function done(ret) {
+  if (_done) return;
+  _done = true;
+  console.log("[QQ音乐签到] 结束");
+  if (typeof ret === "undefined") $done(); else $done(ret);
+}
+function read(key) { try { return $persistentStore.read(key); } catch (e) { console.log("[QQ音乐签到] 读存储异常 " + e); return null; } }
+function write(val, key) { try { return $persistentStore.write(val, key); } catch (e) { console.log("[QQ音乐签到] 写存储异常 " + e); return false; } }
+function boolVal(v, dft) { if (v === undefined || v === "") return dft; return String(v) !== "false"; }
+function notify(title, body) {
+  console.log("[QQ音乐签到] " + title + " | " + body);
+  try { if (CFG.notify) $notification.post(title, "", body); } catch (e) { console.log("[QQ音乐签到] 通知异常 " + e); }
+}
+function notifyThrottled(title, body) {
+  var last = parseInt(read(K_LAST_NOTIFY) || "0", 10) || 0;
+  if (Date.now() - last < NOTIFY_GAP) { console.log("[QQ音乐签到] 抓取通知限频中，跳过"); return; }
+  write(String(Date.now()), K_LAST_NOTIFY);
+  notify(title, body);
+}
+
+// ---------- 参数合并：CONFIG 默认值 < 模块 $argument ----------
+function buildCfg() {
+  var cfg = { capture: CONFIG.capture, notify: CONFIG.notify, signMode: String(CONFIG.signMode || "both").toLowerCase() };
+  function apply(k, v) {
+    if (k === "Capture") cfg.capture = boolVal(v, cfg.capture);
+    if (k === "Notify") cfg.notify = boolVal(v, cfg.notify);
+    if (k === "SignMode" && v !== "") cfg.signMode = String(v).toLowerCase();
   }
-  function localDay() {
-    const d = new Date();
-    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
-  }
-  function notifyOnce(kind, title, body) {
-    const state = readJSON(NOTICE_KEY) || {};
-    if (state[kind] === localDay()) return;
-    state[kind] = localDay();
-    if (writeJSON(NOTICE_KEY, state)) $notification.post(TITLE, title, body);
-  }
-  function userId(x) {
-    if (typeof x !== 'string' && typeof x !== 'number') return '';
-    const s = String(x).replace(/^o(?=\d)/i, '').replace(/^0+(?=\d)/, '');
-    return /^\d{1,20}$/.test(s) && s !== '0' ? s : '';
-  }
-  function musicKey(x) {
-    return typeof x === 'string' && x.length > 3 && x !== '0' && x !== 'null' && x !== 'undefined' && !/[\s;\r\n]/.test(x) ? x : '';
-  }
-  function same(a, b) { return !!(a && b && a.id && a.id === b.id && a.token && a.token === b.token); }
-  function header(headers, name) {
-    const keys = Object.keys(headers || {});
-    for (let i = 0; i < keys.length; i++) if (keys[i].toLowerCase() === name.toLowerCase() && typeof headers[keys[i]] === 'string') return headers[keys[i]];
-    return '';
-  }
-  function cookieFields(raw) {
-    const c = {};
-    String(raw || '').split(';').forEach(function (part) {
-      const i = part.indexOf('=');
-      if (i > 0) c[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-    });
-    const ids = [userId(c.qqmusic_uin), userId(c.uin)].filter(Boolean);
-    const keys = [musicKey(c.qm_keyst), musicKey(c.qqmusic_key), musicKey(c.music_key)].filter(Boolean);
-    if (ids.length > 1 && ids.some(function (v) { return v !== ids[0]; })) return null;
-    if (keys.length > 1 && keys.some(function (v) { return v !== keys[0]; })) return null;
-    return ids.length && keys.length ? { id: ids[0], token: keys[0] } : null;
-  }
-  function commFields(comm) {
-    if (!obj(comm)) return null;
-    const ids = [userId(comm.qq), userId(comm.uin)].filter(Boolean);
-    const key = musicKey(comm.authst);
-    if (ids.length > 1 && ids.some(function (v) { return v !== ids[0]; })) return null;
-    return ids.length && key ? { id: ids[0], token: key, comm: comm } : null;
-  }
-  function decode(s) { try { return decodeURIComponent(String(s).replace(/\+/g, ' ')); } catch (_) { return ''; } }
-  function parseData(request) {
-    const raw = request && request.body;
-    if (typeof raw === 'string' && raw.trim()) {
-      try { const v = JSON.parse(raw); if (obj(v)) return v; } catch (_) {}
-      const form = {};
-      String(raw).split('&').forEach(function (part) {
-        const i = part.indexOf('=');
-        if (i > 0) form[decode(part.slice(0, i))] = decode(part.slice(i + 1));
+  if (typeof $argument !== "undefined" && $argument) {
+    var raw = String($argument), parsed = null;
+    try { parsed = JSON.parse(raw); } catch (e) {}
+    if (parsed && typeof parsed === "object") {
+      ["Capture", "Notify", "SignMode"].forEach(function (k) { if (parsed[k] !== undefined) apply(k, parsed[k]); });
+    } else {
+      raw.split("&").forEach(function (kv) {
+        var i = kv.indexOf("=");
+        if (i <= 0) return;
+        apply(kv.slice(0, i).trim(), kv.slice(i + 1).trim());
       });
-      if (form.data) { try { const v = JSON.parse(form.data); if (obj(v)) return v; } catch (_) {} }
     }
-    return null;
   }
-  function protocol(rpc) {
-    if (!obj(rpc)) return null;
-    if (rpc.module === DAILY_MODULE && rpc.method === 'doSignIn') return { field: 'code', already: 2 };
-    if (rpc.module === 'UserGrow.UserGrowScore' && rpc.method === 'receive_score') return { field: 'retCode', already: 40001 };
-    return null;
-  }
-  function identity(request, payload) {
-    const cookie = header(request.headers, 'cookie');
-    const fromCookie = cookieFields(cookie);
-    const comm = commFields(payload && payload.comm);
-    if (fromCookie && comm && (fromCookie.id !== comm.id || fromCookie.token !== comm.token)) {
-      return { cookie: cookie, auth: null, ua: '', conflict: true };
-    }
-    const auth = comm || fromCookie;
-    return { cookie: cookie, auth: auth, ua: header(request.headers, 'user-agent'), conflict: false };
-  }
-  function capture(request, enabled) {
-    if (!enabled || !QQ_HOST.test(request.url || '')) return done();
-    const payload = GATE.test(request.url || '') ? parseData(request) : null;
-    const found = identity(request, payload);
-    const rawCookie = found.cookie;
-    if (found.conflict) return done();
-    const existingCookie = read(COOKIE_KEY) || '';
-    const cookieChanged = Boolean(rawCookie && rawCookie !== existingCookie);
-    if (cookieChanged && !$persistentStore.write(rawCookie, COOKIE_KEY)) {
-      log('Cookie存储失败。');
-      return done();
-    }
-    if (!found.auth) {
-      if (cookieChanged) notifyOnce('capture', '已捕获 QQ 音乐 Cookie', 'Cookie已保存，但只有与账号ID和音乐令牌匹配时才能用于签到。');
-      return done();
-    }
-    const previous = readJSON(ACCOUNT_KEY);
-    const keep = obj(previous) && previous.version === 5 && same(previous, found.auth);
-    const data = keep ? previous : { version: 5, id: found.auth.id, token: found.auth.token, comm: null, cookie: '', ua: '', template: null };
-    const before = keep ? JSON.stringify(normalizeObject(previous)) : '';
-    if (found.auth.comm) data.comm = found.auth.comm;
-    // 只把能与comm认证字段匹配的Cookie绑定到账户；不绑定身份不明的Cookie。
-    const cAuth = cookieFields(rawCookie);
-    if (rawCookie && cAuth && same(found.auth, cAuth)) data.cookie = rawCookie;
-    if (found.ua) data.ua = found.ua;
-    if (payload && GATE.test(request.url || '') && String(request.method).toUpperCase() === 'POST') {
-      const keys = Object.keys(payload).filter(function (k) { return obj(payload[k]) && typeof payload[k].module === 'string' && typeof payload[k].method === 'string'; });
-      if (keys.length === 1 && protocol(payload[keys[0]]) && typeof request.body === 'string') {
-        const safeHeaders = {};
-        Object.keys(request.headers || {}).forEach(function (k) {
-          if (!/^(host|content-length|connection|accept-encoding|transfer-encoding|proxy-connection|keep-alive|te|trailer|upgrade)$/i.test(k)) safeHeaders[k] = request.headers[k];
-        });
-        data.template = { url: request.url, headers: safeHeaders, body: request.body, key: keys[0] };
-      }
-    }
-    const unchanged = keep && before === JSON.stringify(normalizeObject(data));
-    if (unchanged) return done();
-    // 保留捕获到的完整comm登录上下文；只在比较时忽略易变追踪字段。
-    if (!writeJSON(ACCOUNT_KEY, data)) { log('登录信息保存失败。'); return done(); }
-    if (!keep) notifyOnce('capture', '已获取 QQ 音乐登录信息', '已识别到账号ID与音乐令牌并保存；无需再次手动签到。签到有效性需看服务器结果。');
-    done();
-  }
-  function hash33(s) {
-    let h = 5381;
-    for (let i = 0; i < s.length; i++) h = (h + (h << 5) + s.charCodeAt(i)) | 0;
-    return h & 2147483647;
-  }
-  function dailyRequest(account) {
-    if (account.template) {
-      const t = account.template;
-      if (GATE.test(t.url || '') && obj(t.headers) && typeof t.body === 'string') {
-        try {
-          const p = JSON.parse(t.body), rpc = p[t.key], spec = protocol(rpc);
-          const auth = commFields(p.comm);
-          if (spec && auth && same(account, auth)) return { request: { url: t.url, headers: t.headers, body: t.body }, key: t.key, spec: spec };
-        } catch (_) {}
-      }
-    }
-    let comm = account.comm;
-    const auth = commFields(comm);
-    if (!auth || !same(account, auth)) {
-      const gtk = hash33(account.token);
-      comm = { ct: 24, cv: 4747474, platform: 'yqq.json', chid: '0', uin: account.id,
-        g_tk: gtk, g_tk_new_20200303: gtk, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8', notice: 0, need_new_code: 1 };
-    }
-    const h = { 'Content-Type': 'application/json' };
-    if (account.cookie) h.Cookie = account.cookie;
-    if (account.ua) h['User-Agent'] = account.ua;
-    return { request: { url: 'https://u.y.qq.com/cgi-bin/musicu.fcg', headers: h,
-      body: JSON.stringify({ comm: comm, req_0: { module: DAILY_MODULE, method: 'doSignIn', param: { date: '' } } }) },
-      key: 'req_0', spec: { field: 'code', already: 2 } };
-  }
-  function num(x) {
-    if (typeof x === 'number' && isFinite(x)) return x;
-    return typeof x === 'string' && /^-?\d+$/.test(x) ? Number(x) : null;
-  }
-  function outcome(title, body) {
-    log(title + '；' + body);
-    notifyOnce('result', title, body);
-  }
-  function run() {
-    const account = readJSON(ACCOUNT_KEY);
-    if (!obj(account) || account.version !== 5 || !userId(account.id) || !musicKey(account.token)) {
-      outcome('尚未获取可用登录信息', '打开QQ音乐主页以抓取；游客Cookie不等于有效登录凭据。');
-      return done();
-    }
-    const req = dailyRequest(account), options = req.request;
-    options.timeout = 20;
-    options['auto-redirect'] = false;
-    $httpClient.post(options, function (error, response, text) {
-      try {
-        if (error) { outcome('QQ音乐签到请求失败', '请检查网络；没有自动重试。'); return; }
-        if (Number(response && response.status) !== 200) { outcome('QQ音乐签到未成功', 'HTTP状态异常；请检查网络或登录状态。'); return; }
-        let root;
-        try { root = JSON.parse(text); } catch (_) { outcome('QQ音乐签到响应无法识别', '服务器未返回JSON。'); return; }
-        const node = obj(root) ? root[req.key] : null;
-        if (!obj(root) || num(root.code) !== 0 || !obj(node) || num(node.code) !== 0) {
-          outcome('QQ音乐签到未确认', '接口或登录信息可能已变化；若接口要求客户端签名，Cookie无法推导该签名。'); return;
-        }
-        const data = node.data;
-        const code = obj(data) ? num(data[req.spec.field]) : null;
-        if (code === 0) outcome('QQ音乐签到成功', '服务器确认普通日签成功。');
-        else if (code === req.spec.already) outcome('QQ音乐今日已签到', '服务器确认今日已签到。');
-        else outcome('QQ音乐签到未确认', '业务返回码=' + (code === null ? '缺失' : code) + '。');
-      } catch (_) { outcome('QQ音乐签到处理异常', '已省略凭据与原始响应。'); }
-      finally { done(); }
-    });
-  }
-  try {
-    const args = {};
-    String(typeof $argument === 'string' ? $argument : '').split('&').filter(Boolean).forEach(function (part) {
-      const i = part.indexOf('=');
-      if (i > 0) { try { args[decode(part.slice(0, i))] = decode(part.slice(i + 1)); } catch (_) {} }
-    });
-    const enabled = args.CaptureCookie === undefined || args.CaptureCookie === 'true';
-    if (args.CaptureCookie !== undefined && args.CaptureCookie !== 'true' && args.CaptureCookie !== 'false') return done();
-    // 防止旧版遗留http-response规则再次触发或重复通知。
-    if (typeof $response !== 'undefined') return done();
-    if (typeof $request !== 'undefined') capture($request, enabled);
-    else run();
-  } catch (_) { log('脚本处理失败；已隐藏凭据和响应内容。'); done(); }
+  if (["both", "score", "lvz"].indexOf(cfg.signMode) < 0) cfg.signMode = "both";
+  return cfg;
+}
+var CFG = buildCfg();
+var IS_MANUAL_EVAL = (TRIGGER === "editor" || TRIGGER === "http-api");
+if (IS_MANUAL_EVAL) CFG.notify = true; // 手动测就是要看结果，强制通知
+console.log("[QQ音乐签到] 参数 Capture=" + CFG.capture + " Notify=" + CFG.notify + " SignMode=" + CFG.signMode);
+
+// ---------- v1 老数据迁移（只跑一次，进对应槽） ----------
+(function migrateLegacy() {
+  var oldUrl = read("qqmusic_sign_url"), oldKind = read("qqmusic_sign_kind");
+  if (!oldUrl || (oldKind !== "score" && oldKind !== "lvz")) return;
+  if (read(slotKey(oldKind, "url"))) return;
+  write(oldUrl, slotKey(oldKind, "url"));
+  write(read("qqmusic_sign_headers") || "", slotKey(oldKind, "headers"));
+  write(read("qqmusic_sign_body") || "", slotKey(oldKind, "body"));
+  console.log("[QQ音乐签到] 已迁移 v1 存储到 " + oldKind + " 槽");
 })();
+
+// ---------- 判断一个请求是不是签到请求 ----------
+function detectKind(url, body) {
+  var b = String(body || ""), u = String(url || "");
+  if (u.indexOf("EveryDaySign") >= 0 || b.indexOf("EveryDaySign") >= 0) return "lvz";
+  if (b.indexOf("receive_score") >= 0) return "score";
+  if (b.indexOf("MonthScore") >= 0) return "score";
+  return "";
+}
+function kindName(kind) { return kind === "lvz" ? "绿钻成长值" : "积分"; }
+function headerVal(headers, name) {
+  if (!headers) return "";
+  var keys = Object.keys(headers);
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === name.toLowerCase()) return String(headers[keys[i]] || "");
+  }
+  return "";
+}
+function getSlot(kind) {
+  var url = read(slotKey(kind, "url")), headers = read(slotKey(kind, "headers")), body = read(slotKey(kind, "body"));
+  if (!url || !headers || !body) return null;
+  return { kind: kind, url: url, headersRaw: headers, body: body };
+}
+
+// ---------- 抓取（http-request）：按类型存进各自的槽 ----------
+function doCapture() {
+  if (!CFG.capture) { console.log("[QQ音乐签到] 抓取已关闭，跳过"); return done({}); }
+  var url = REQ_URL;
+  var body = (typeof $request !== "undefined" && $request && $request.body) ? String($request.body) : "";
+  var headers = (typeof $request !== "undefined" && $request && $request.headers) ? $request.headers : null;
+  var kind = detectKind(url, body);
+  if (!kind) { console.log("[QQ音乐签到] 非签到请求，放行"); return done({}); }
+  if (!headers || !headerVal(headers, "Cookie")) {
+    console.log("[QQ音乐签到] 命中签到请求但没有 Cookie 头，不保存");
+    return done({});
+  }
+  var oldBody = read(slotKey(kind, "body")) || "";
+  var oldUrl = read(slotKey(kind, "url")) || "";
+  write(url, slotKey(kind, "url"));
+  write(JSON.stringify(headers), slotKey(kind, "headers"));
+  write(body, slotKey(kind, "body"));
+  if (oldBody === body && oldUrl === url) {
+    console.log("[QQ音乐签到] " + kindName(kind) + "请求与已存一致，静默更新");
+  } else {
+    console.log("[QQ音乐签到] 已保存" + kindName(kind) + "签到请求");
+    notifyThrottled("QQ音乐签到", "已抓到" + kindName(kind) + "签到请求。当前 SignMode=" + CFG.signMode + (CFG.signMode === "both" ? "，两种都抓到才会都签。" : "。") + "抓够了可以在模块参数里把 Capture 关掉。");
+  }
+  return done({});
+}
+
+// ---------- 手动签到反馈（http-response） ----------
+function doCaptureResponse() {
+  try {
+    var kind = "";
+    for (var i = 0; i < KINDS.length; i++) {
+      var s = getSlot(KINDS[i]);
+      if (s && s.url === REQ_URL) { kind = KINDS[i]; break; }
+    }
+    if (!kind) kind = detectKind(REQ_URL, "");
+    if (!kind) return done({});
+    var body = (typeof $response !== "undefined" && $response && $response.body) ? String($response.body) : "";
+    if (!body) return done({});
+    var r = parseSignResult(body, kind);
+    if (r.ok) notify("QQ音乐签到", "手动签到成功（" + kindName(kind) + "）" + (r.detail ? "：" + r.detail : ""));
+    else console.log("[QQ音乐签到] 手动签到响应未判成功：" + r.detail);
+  } catch (e) { console.log("[QQ音乐签到] 反馈异常 " + e); }
+  return done({});
+}
+
+// ---------- 解析签到返回 ----------
+function parseSignResult(text, kind) {
+  var obj = null;
+  try { obj = JSON.parse(text); } catch (e) { return { ok: false, detail: "返回不是 JSON：" + String(text).slice(0, 120) }; }
+  var keys = Object.keys(obj);
+  for (var i = 0; i < keys.length; i++) {
+    var req = obj[keys[i]];
+    if (req && req.data && typeof req.data.retCode !== "undefined") {
+      var d = req.data;
+      if (d.retCode === 0) {
+        var parts = [];
+        if (d.totalDays !== undefined) parts.push("共签 " + d.totalDays + " 天");
+        if (d.todayScore !== undefined) parts.push("今日积分 +" + d.todayScore);
+        if (d.tomrrowScore !== undefined) parts.push("明日积分 +" + d.tomrrowScore);
+        return { ok: true, already: false, detail: parts.join("，") };
+      }
+      if (d.retCode === 40001) return { ok: true, already: true, detail: d.errMsg || "今天已签到" };
+      return { ok: false, detail: "retCode=" + d.retCode + " " + (d.errMsg || "") };
+    }
+  }
+  var raw = String(text);
+  if (obj.code === 0 || obj.code === "0") {
+    if (/已签到|重复签到|already/i.test(raw)) return { ok: true, already: true, detail: "今天已签到" };
+    var score = null;
+    (function walk(o, depth) {
+      if (score !== null || !o || typeof o !== "object" || depth > 4) return;
+      var ks = Object.keys(o);
+      for (var j = 0; j < ks.length; j++) {
+        if (/score|growth|exp/i.test(ks[j]) && (typeof o[ks[j]] === "number" || typeof o[ks[j]] === "string")) { score = ks[j] + "=" + o[ks[j]]; return; }
+        walk(o[ks[j]], depth + 1);
+      }
+    })(obj, 0);
+    return { ok: true, already: false, detail: score ? ("获得 " + score) : "" };
+  }
+  if (/已签到|重复签到/.test(raw)) return { ok: true, already: true, detail: "今天已签到" };
+  return { ok: false, detail: "code=" + obj.code + "：" + raw.slice(0, 120) };
+}
+
+// ---------- 定时/手动签到：按 SignMode 依次重放，最后合并成一条通知 ----------
+function doSign() {
+  var targets = [];
+  var wanted = CFG.signMode === "both" ? KINDS : [CFG.signMode];
+  wanted.forEach(function (k) { var s = getSlot(k); if (s) targets.push(s); });
+  if (!targets.length) {
+    var miss = CFG.signMode === "both" ? "积分和绿钻都" : kindName(CFG.signMode);
+    notify("QQ音乐签到失败", "还没有抓到" + miss + "的签到请求。先开着模块（Capture 打开、MITM 生效），在 QQ音乐 App 里手动签到一次：积分在金币/任务页，绿钻在「我的 → 会员 → 每日签到」。抓到后会自动通知你。");
+    return done();
+  }
+  var lines = [], failed = false, idx = 0;
+  function next() {
+    if (idx >= targets.length) {
+      var title = failed ? "QQ音乐签到有失败" : (lines.every(function (l) { return l.already; }) ? "QQ音乐今日已签到" : "QQ音乐签到成功");
+      notify(title, lines.map(function (l) { return l.text; }).join("\n"));
+      return done();
+    }
+    var slot = targets[idx++];
+    var headers = null;
+    try { headers = JSON.parse(slot.headersRaw); } catch (e) {}
+    if (!headers || !headerVal(headers, "Cookie")) {
+      failed = true;
+      lines.push({ already: false, text: kindName(slot.kind) + "：已存请求没有 Cookie，重新在 App 里手动签一次刷新" });
+      return next();
+    }
+    Object.keys(headers).forEach(function (k) { if (k.toLowerCase() === "content-length") delete headers[k]; });
+    console.log("[QQ音乐签到] 重放" + kindName(slot.kind) + "请求 -> " + slot.url);
+    $httpClient.post({ url: slot.url, headers: headers, body: slot.body }, function (err, resp, data) {
+      if (err) {
+        failed = true;
+        lines.push({ already: false, text: kindName(slot.kind) + "：网络错误 " + err });
+        return next();
+      }
+      var status = resp && resp.status ? resp.status : 0;
+      console.log("[QQ音乐签到] " + kindName(slot.kind) + "返回 HTTP " + status + " " + String(data || "").slice(0, 300));
+      if (status !== 200) {
+        failed = true;
+        lines.push({ already: false, text: kindName(slot.kind) + "：HTTP " + status + "，可能登录过期，App 里重新手动签一次" });
+        return next();
+      }
+      var r = parseSignResult(String(data || ""), slot.kind);
+      if (!r.ok) failed = true;
+      lines.push({ already: !!r.already, text: kindName(slot.kind) + "：" + (r.ok ? (r.already ? "今日已签到" : "成功" + (r.detail ? "，" + r.detail : "")) : "失败，" + r.detail) });
+      return next();
+    });
+  }
+  next();
+}
+
+// ---------- 分流 ----------
+if (IS_MANUAL_EVAL) {
+  doSign();
+} else if (SCRIPT_TYPE === "http-request") {
+  doCapture();
+} else if (SCRIPT_TYPE === "http-response") {
+  doCaptureResponse();
+} else {
+  doSign();
+}
