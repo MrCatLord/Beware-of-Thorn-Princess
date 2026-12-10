@@ -1,12 +1,12 @@
 #!name=QQ音乐每日签到
 #!desc=积分签到+绿钻每日签到
 #!arguments=Capture:true,Notify:true,SignMode:both,CronTime:5 9 * * *
-#!arguments-desc=Capture: 是否开启抓取签到请求 (true/false，抓到后可改为false；关掉后 Cookie 过期无法自动刷新，过期时重新打开再手动签一次)\nNotify: 是否发送通知 (true/false)\nSignMode: 签到类型 both=积分+绿钻都签 / score=只签积分 / lvz=只签绿钻成长值\nCronTime: 定时签到时间，默认每天 09:05
+#!arguments-desc=Capture: 是否开启抓取签到请求 (true/false，抓到后可改为false；关掉后 Cookie 过期无法自动刷新，过期时重新打开再手动签一次)\nNotify: 是否发送通知 (true/false)\nSignMode: 签到类型 both=全部（积分+绿钻+金币，抓到哪个签哪个） / score=只签积分 / lvz=只签绿钻成长值 / coin=只签金币（实验性）\nCronTime: 定时签到时间，默认每天 09:05
 
 [Script]
 QQ音乐抓签到请求 = type=http-request, pattern=https?:\/\/(u|u6)\.y\.qq\.com\/cgi-bin\/music[us]\.fcg, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js, requires-body=true, timeout=10, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
-QQ音乐手动签到反馈 = type=http-response, pattern=https?:\/\/(u|u6)\.y\.qq\.com\/cgi-bin\/music[us]\.fcg, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js, requires-body=true, timeout=10, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
+QQ音乐抓签到请求-活动域名 = type=http-request, pattern=https?:\/\/(y|i|c)\.y\.qq\.com\/(cgi-bin|fcgi-bin)\/.*, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js, requires-body=true, timeout=10, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
 QQ音乐每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js, timeout=60, wake-system=1, argument=Capture={{{Capture}}}&Notify={{{Notify}}}&SignMode={{{SignMode}}}
 
 [MITM]
-hostname = %APPEND% u.y.qq.com, u6.y.qq.com
+hostname = %APPEND% u.y.qq.com, u6.y.qq.com, y.qq.com, i.y.qq.com, c.y.qq.com
