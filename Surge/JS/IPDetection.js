@@ -4,10 +4,11 @@
 *
 * 评分只取匹配落地 IPv4 的 IPPure 接口。缺分最多重试一次，仍无分显示 —。
 * 每家出口来源一票，拒绝混用不同出口的地理信息。
+* 地区先看支持的来源数，同票再比较权重。IPPure 只在评分时独占优先权。
 * ipify_fallback=1 可在 IPv4 无多数或仅单源时加查 ipify，默认关闭。
 * entrance_geo=0 可停止单独查询入口归属地。仅向 HTTPS 地址发起检测。
 * ipapi_is=1 可启用低配额的匿名地理查询，默认关闭。
-* 入口与落地相同时复用归属地。出口分歧时只采用支持多数结果的带标记记录。
+* 入口与落地相同时复用归属地。出口不一致时只采用匹配所选出口的带标记记录。
 */
 
 
@@ -285,7 +286,8 @@ if (!validEntries.length) {
 return { ip: null, conflict: false, consensus: "none", count: 0, topCount: 0, votes: {}};
 }
 
-const sourceRank = { pure: 5, cf: 3, sb: 2, clean: 1};
+// 先比较支持该出口的来源数。仅同票时优先与评分来源保持一致。
+const sourceRank = { pure: 5, cf: 4, sb: 3, clean: 2, ipify: 1 };
 const voteMap = {};
 
 for (const item of validEntries) {
@@ -542,7 +544,8 @@ const MUNICIPALITIES = {
 };
 
 function getMunicipality(value) {
-return MUNICIPALITIES[cleanAreaName(value).toLowerCase()] || "";
+const key = placeKey(value).replace(/(?:city|municipality|shi|province|sheng)$/,"");
+return placeName(MUNICIPALITIES,key);
 }
 
 // 中国省份英文名 -> 中文名（英文源兜底用）
@@ -556,31 +559,123 @@ yunnan: "云南", zhejiang: "浙江",
 ningxia: "宁夏", xinjiang: "新疆", xizang: "西藏", tibet: "西藏"
 };
 
-function normalizeProvinceCN(value) {
-let name = cleanAreaName(value);
-if (!name) return "";
-const en = CN_PROVINCE_EN[name.toLowerCase()];
-if (en) return en;
-// 去行政后缀（长后缀优先）
-name = name
-.replace(/维吾尔自治区$/, "")
-.replace(/壮族自治区$/, "")
-.replace(/回族自治区$/, "")
-.replace(/特别行政区$/, "")
-.replace(/自治区$/, "")
-.replace(/省$/, "");
-return name;
+
+const CN_CITIES = {
+"广东":{"guangzhou":"广州","shenzhen":"深圳","zhuhai":"珠海","shantou":"汕头","foshan":"佛山","shaoguan":"韶关","zhanjiang":"湛江","zhaoqing":"肇庆","jiangmen":"江门","maoming":"茂名","huizhou":"惠州","meizhou":"梅州","shanwei":"汕尾","heyuan":"河源","yangjiang":"阳江","qingyuan":"清远","dongguan":"东莞","zhongshan":"中山","chaozhou":"潮州","jieyang":"揭阳","yunfu":"云浮","canton":"广州"},
+"江苏":{"nanjing":"南京","wuxi":"无锡","xuzhou":"徐州","changzhou":"常州","suzhou":"苏州","nantong":"南通","lianyungang":"连云港","huaian":"淮安","yancheng":"盐城","yangzhou":"扬州","zhenjiang":"镇江","taizhou":"泰州","suqian":"宿迁","kunshan":"昆山","changshu":"常熟","jiangyin":"江阴","zhangjiagang":"张家港"},
+"浙江":{"hangzhou":"杭州","ningbo":"宁波","wenzhou":"温州","jiaxing":"嘉兴","huzhou":"湖州","shaoxing":"绍兴","jinhua":"金华","quzhou":"衢州","zhoushan":"舟山","taizhou":"台州","lishui":"丽水","yiwu":"义乌"},
+"安徽":{"hefei":"合肥","wuhu":"芜湖","bengbu":"蚌埠","huainan":"淮南","maanshan":"马鞍山","huaibei":"淮北","tongling":"铜陵","anqing":"安庆","huangshan":"黄山","chuzhou":"滁州","fuyang":"阜阳","suzhou":"宿州","luan":"六安","bozhou":"亳州","chizhou":"池州","xuancheng":"宣城"},
+"福建":{"fuzhou":"福州","xiamen":"厦门","putian":"莆田","sanming":"三明","quanzhou":"泉州","zhangzhou":"漳州","nanping":"南平","longyan":"龙岩","ningde":"宁德","amoy":"厦门"},
+"江西":{"nanchang":"南昌","jingdezhen":"景德镇","pingxiang":"萍乡","jiujiang":"九江","xinyu":"新余","yingtan":"鹰潭","ganzhou":"赣州","jian":"吉安","yichun":"宜春","fuzhou":"抚州","shangrao":"上饶"},
+"山东":{"jinan":"济南","qingdao":"青岛","zibo":"淄博","zaozhuang":"枣庄","dongying":"东营","yantai":"烟台","weifang":"潍坊","jining":"济宁","taian":"泰安","weihai":"威海","rizhao":"日照","linyi":"临沂","dezhou":"德州","liaocheng":"聊城","binzhou":"滨州","heze":"菏泽","tsingtao":"青岛"},
+"河北":{"shijiazhuang":"石家庄","tangshan":"唐山","qinhuangdao":"秦皇岛","handan":"邯郸","xingtai":"邢台","baoding":"保定","zhangjiakou":"张家口","chengde":"承德","cangzhou":"沧州","langfang":"廊坊","hengshui":"衡水"},
+"河南":{"zhengzhou":"郑州","kaifeng":"开封","luoyang":"洛阳","pingdingshan":"平顶山","anyang":"安阳","hebi":"鹤壁","xinxiang":"新乡","jiaozuo":"焦作","puyang":"濮阳","xuchang":"许昌","luohe":"漯河","sanmenxia":"三门峡","nanyang":"南阳","shangqiu":"商丘","xinyang":"信阳","zhoukou":"周口","zhumadian":"驻马店","jiyuan":"济源"},
+"湖北":{"wuhan":"武汉","huangshi":"黄石","shiyan":"十堰","yichang":"宜昌","xiangyang":"襄阳","ezhou":"鄂州","jingmen":"荆门","xiaogan":"孝感","jingzhou":"荆州","huanggang":"黄冈","xianning":"咸宁","suizhou":"随州","enshi":"恩施","xiantao":"仙桃","qianjiang":"潜江","tianmen":"天门"},
+"湖南":{"changsha":"长沙","zhuzhou":"株洲","xiangtan":"湘潭","hengyang":"衡阳","shaoyang":"邵阳","yueyang":"岳阳","changde":"常德","zhangjiajie":"张家界","yiyang":"益阳","chenzhou":"郴州","yongzhou":"永州","huaihua":"怀化","loudi":"娄底","xiangxi":"湘西"},
+"山西":{"taiyuan":"太原","datong":"大同","yangquan":"阳泉","changzhi":"长治","jincheng":"晋城","shuozhou":"朔州","jinzhong":"晋中","yuncheng":"运城","xinzhou":"忻州","linfen":"临汾","lvliang":"吕梁","luliang":"吕梁"},
+"陕西":{"xian":"西安","tongchuan":"铜川","baoji":"宝鸡","xianyang":"咸阳","weinan":"渭南","yanan":"延安","hanzhong":"汉中","yulin":"榆林","ankang":"安康","shangluo":"商洛"},
+"辽宁":{"shenyang":"沈阳","dalian":"大连","anshan":"鞍山","fushun":"抚顺","benxi":"本溪","dandong":"丹东","jinzhou":"锦州","yingkou":"营口","fuxin":"阜新","liaoyang":"辽阳","panjin":"盘锦","tieling":"铁岭","chaoyang":"朝阳","huludao":"葫芦岛"},
+"吉林":{"changchun":"长春","jilin":"吉林","siping":"四平","liaoyuan":"辽源","tonghua":"通化","baishan":"白山","songyuan":"松原","baicheng":"白城","yanbian":"延边","yanji":"延吉"},
+"黑龙江":{"harbin":"哈尔滨","haerbin":"哈尔滨","qiqihar":"齐齐哈尔","jixi":"鸡西","hegang":"鹤岗","shuangyashan":"双鸭山","daqing":"大庆","yichun":"伊春","jiamusi":"佳木斯","qitaihe":"七台河","mudanjiang":"牡丹江","heihe":"黑河","suihua":"绥化","daxinganling":"大兴安岭"},
+"内蒙古":{"hohhot":"呼和浩特","huhehaote":"呼和浩特","baotou":"包头","wuhai":"乌海","chifeng":"赤峰","tongliao":"通辽","ordos":"鄂尔多斯","eerduosi":"鄂尔多斯","hulunbuir":"呼伦贝尔","bayannur":"巴彦淖尔","ulanquab":"乌兰察布","wulanchabu":"乌兰察布","xingan":"兴安盟","xilingol":"锡林郭勒盟","alxa":"阿拉善盟"},
+"四川":{"chengdu":"成都","zigong":"自贡","panzhihua":"攀枝花","luzhou":"泸州","deyang":"德阳","mianyang":"绵阳","guangyuan":"广元","suining":"遂宁","neijiang":"内江","leshan":"乐山","nanchong":"南充","meishan":"眉山","yibin":"宜宾","guangan":"广安","dazhou":"达州","yaan":"雅安","bazhong":"巴中","ziyang":"资阳","aba":"阿坝","garze":"甘孜","ganzi":"甘孜","liangshan":"凉山","xichang":"西昌"},
+"云南":{"kunming":"昆明","qujing":"曲靖","yuxi":"玉溪","baoshan":"保山","zhaotong":"昭通","lijiang":"丽江","puer":"普洱","lincang":"临沧","chuxiong":"楚雄","honghe":"红河","wenshan":"文山","xishuangbanna":"西双版纳","dali":"大理","dehong":"德宏","nujiang":"怒江","diqing":"迪庆"},
+"贵州":{"guiyang":"贵阳","liupanshui":"六盘水","zunyi":"遵义","anshun":"安顺","bijie":"毕节","tongren":"铜仁","qiandongnan":"黔东南","qiannan":"黔南","qianxinan":"黔西南"},
+"广西":{"nanning":"南宁","liuzhou":"柳州","guilin":"桂林","wuzhou":"梧州","beihai":"北海","fangchenggang":"防城港","qinzhou":"钦州","guigang":"贵港","yulin":"玉林","baise":"百色","hezhou":"贺州","hechi":"河池","laibin":"来宾","chongzuo":"崇左"},
+"海南":{"haikou":"海口","sanya":"三亚","sansha":"三沙","danzhou":"儋州","qionghai":"琼海","wenchang":"文昌"},
+"甘肃":{"lanzhou":"兰州","jiayuguan":"嘉峪关","jinchang":"金昌","baiyin":"白银","tianshui":"天水","wuwei":"武威","zhangye":"张掖","pingliang":"平凉","jiuquan":"酒泉","qingyang":"庆阳","dingxi":"定西","longnan":"陇南","linxia":"临夏","gannan":"甘南"},
+"宁夏":{"yinchuan":"银川","shizuishan":"石嘴山","wuzhong":"吴忠","guyuan":"固原","zhongwei":"中卫"},
+"青海":{"xining":"西宁","haidong":"海东","haibei":"海北","huangnan":"黄南","hainan":"海南","guoluo":"果洛","yushu":"玉树","haixi":"海西"},
+"新疆":{"urumqi":"乌鲁木齐","wulumuqi":"乌鲁木齐","kelamayi":"克拉玛依","karamay":"克拉玛依","turpan":"吐鲁番","hami":"哈密","changji":"昌吉","bortala":"博尔塔拉","bayingolin":"巴音郭楞","aksu":"阿克苏","kizilsu":"克孜勒苏","kashgar":"喀什","kashi":"喀什","hotan":"和田","ili":"伊犁","tacheng":"塔城","altay":"阿勒泰","shihezi":"石河子","korla":"库尔勒","yining":"伊宁"},
+"西藏":{"lhasa":"拉萨","lasa":"拉萨","shigatse":"日喀则","xigaze":"日喀则","chamdo":"昌都","nyingchi":"林芝","shannan":"山南","nagqu":"那曲","ngari":"阿里"}
+};
+const TW_PLACES = {"taipei":"台北","newtaipei":"新北","newtaipeicity":"新北","xinbei":"新北","taoyuan":"桃园","taichung":"台中","tainan":"台南","kaohsiung":"高雄","keelung":"基隆","hsinchu":"新竹","chiayi":"嘉义","miaoli":"苗栗","changhua":"彰化","nantou":"南投","yunlin":"云林","pingtung":"屏东","yilan":"宜兰","hualien":"花莲","taitung":"台东","penghu":"澎湖","kinmen":"金门","lienchiang":"连江","banqiao":"板桥","banciao":"板桥","xindian":"新店","zhongli":"中坜","neihu":"内湖","taibei":"台北"};
+const WORLD_PLACES = {
+"US":{"california":"加利福尼亚州","losangeles":"洛杉矶","sanjose":"圣何塞","sanfrancisco":"旧金山","santaclara":"圣克拉拉","fremont":"弗里蒙特","sunnyvale":"森尼韦尔","sandiego":"圣迭戈","sacramento":"萨克拉门托","siliconvalley":"硅谷","paloalto":"帕洛阿尔托","irvine":"尔湾","portland":"波特兰","hillsboro":"希尔斯伯勒","oregon":"俄勒冈州","washington":"华盛顿","seattle":"西雅图","bellevue":"贝尔维尤","quincy":"昆西","washingtondc":"华盛顿特区","districtofcolumbia":"哥伦比亚特区","newyork":"纽约","newyorkcity":"纽约","brooklyn":"布鲁克林","queens":"皇后区","buffalo":"布法罗","albany":"奥尔巴尼","manhattan":"曼哈顿","newjersey":"新泽西州","secaucus":"锡考克斯","newark":"纽瓦克","piscataway":"皮斯卡特维","illinois":"伊利诺伊州","chicago":"芝加哥","texas":"得克萨斯州","dallas":"达拉斯","houston":"休斯敦","austin":"奥斯汀","virginia":"弗吉尼亚州","ashburn":"阿什本","reston":"雷斯顿","sterling":"斯特灵","georgia":"佐治亚州","atlanta":"亚特兰大","florida":"佛罗里达州","miami":"迈阿密","orlando":"奥兰多","massachusetts":"马萨诸塞州","boston":"波士顿","arizona":"亚利桑那州","phoenix":"菲尼克斯","nevada":"内华达州","lasvegas":"拉斯维加斯","colorado":"科罗拉多州","denver":"丹佛","utah":"犹他州","saltlakecity":"盐湖城","hawaii":"夏威夷州","honolulu":"檀香山","pennsylvania":"宾夕法尼亚州","philadelphia":"费城","ohio":"俄亥俄州","columbus":"哥伦布","missouri":"密苏里州","kansascity":"堪萨斯城","michigan":"密歇根州","detroit":"底特律","northcarolina":"北卡罗来纳州","charlotte":"夏洛特"},
+"JP":{"tokyo":"东京","tokyoto":"东京","tokyoprefecture":"东京","osaka":"大阪","osakafu":"大阪","kyoto":"京都","fukuoka":"福冈","kanagawa":"神奈川","yokohama":"横滨","chiba":"千叶","saitama":"埼玉","nagoya":"名古屋","aichi":"爱知","hokkaido":"北海道","sapporo":"札幌","hyogo":"兵库","kobe":"神户","hiroshima":"广岛","okinawa":"冲绳","naha":"那霸","sendai":"仙台","miyagi":"宫城","shizuoka":"静冈","ibaraki":"茨城","nara":"奈良","shinjuku":"新宿","shibuya":"涩谷","minato":"港区","chiyoda":"千代田","koto":"江东区","shinagawa":"品川","ikebukuro":"池袋","chuo":"中央区","taito":"台东区","toshima":"丰岛","nakano":"中野","kawasaki":"川崎"},
+"KR":{"seoul":"首尔","seoulteukbyeolsi":"首尔","incheon":"仁川","busan":"釜山","daegu":"大邱","daejeon":"大田","gyeonggido":"京畿道","gyeonggi":"京畿道","suwon":"水原","seongnam":"城南","gangnamgu":"江南区","jeju":"济州"},
+"SG":{"singapore":"新加坡","central":"中区","centralregion":"中区","northwest":"西北区","southeast":"东南区","southwest":"西南区","northeast":"东北区","centralsingapore":"中区","northwestsingapore":"西北区","northeastsingapore":"东北区","southeastsingapore":"东南区","southwestsingapore":"西南区","jurongwest":"裕廊西"},
+"GB":{"london":"伦敦","cityoflondon":"伦敦市","england":"英格兰","greaterlondon":"大伦敦","manchester":"曼彻斯特","birmingham":"伯明翰","slough":"斯劳","scotland":"苏格兰","edinburgh":"爱丁堡","wales":"威尔士"},
+"DE":{"frankfurt":"法兰克福","frankfurtammain":"法兰克福","hesse":"黑森州","hessen":"黑森州","berlin":"柏林","bavaria":"巴伐利亚州","bayern":"巴伐利亚州","munich":"慕尼黑","munchen":"慕尼黑","hamburg":"汉堡","dusseldorf":"杜塞尔多夫","nuremberg":"纽伦堡","nurnberg":"纽伦堡","northrhinewestphalia":"北莱茵-威斯特法伦州"},
+"FR":{"paris":"巴黎","iledefrance":"法兰西岛","marseille":"马赛","lyon":"里昂","roubaix":"鲁贝","strasbourg":"斯特拉斯堡"},
+"NL":{"amsterdam":"阿姆斯特丹","northholland":"北荷兰省","noordholland":"北荷兰省","southholland":"南荷兰省","rotterdam":"鹿特丹","dronten":"德龙滕"},
+"CA":{"ontario":"安大略省","toronto":"多伦多","montreal":"蒙特利尔","quebec":"魁北克","britishcolumbia":"不列颠哥伦比亚省","vancouver":"温哥华","ottawa":"渥太华","calgary":"卡尔加里","alberta":"艾伯塔省"},
+"AU":{"newsouthwales":"新南威尔士州","sydney":"悉尼","victoria":"维多利亚州","melbourne":"墨尔本","perth":"珀斯","westernaustralia":"西澳大利亚州","queensland":"昆士兰州","brisbane":"布里斯班"},
+"NZ":{"auckland":"奥克兰","wellington":"惠灵顿"},
+"IN":{"mumbai":"孟买","maharashtra":"马哈拉施特拉邦","delhi":"德里","newdelhi":"新德里","bengaluru":"班加罗尔","bangalore":"班加罗尔","karnataka":"卡纳塔克邦","chennai":"金奈","hyderabad":"海得拉巴"},
+"TH":{"bangkok":"曼谷","phuket":"普吉","chiangmai":"清迈"},
+"MY":{"kualalumpur":"吉隆坡","selangor":"雪兰莪","johor":"柔佛","johorbahru":"新山","cyberjaya":"赛城","penang":"槟城"},
+"ID":{"jakarta":"雅加达","dkijakarta":"雅加达","westjava":"西爪哇","bali":"巴厘岛","surabaya":"泗水"},
+"VN":{"hanoi":"河内","hochiminhcity":"胡志明市","hochiminh":"胡志明市","danang":"岘港"},
+"PH":{"manila":"马尼拉","metromanila":"大马尼拉","makati":"马卡蒂","quezoncity":"奎松市"},
+"RU":{"moscow":"莫斯科","saintpetersburg":"圣彼得堡","vladivostok":"符拉迪沃斯托克","novosibirsk":"新西伯利亚"},
+"IT":{"milan":"米兰","milano":"米兰","lombardy":"伦巴第","rome":"罗马","roma":"罗马"},
+"ES":{"madrid":"马德里","barcelona":"巴塞罗那","catalonia":"加泰罗尼亚"},
+"BR":{"saopaulo":"圣保罗","riodejaneiro":"里约热内卢"},
+"TR":{"istanbul":"伊斯坦布尔","ankara":"安卡拉"},
+"SE":{"stockholm":"斯德哥尔摩","stockholmcounty":"斯德哥尔摩省"},
+"CH":{"zurich":"苏黎世","geneva":"日内瓦"},
+"FI":{"helsinki":"赫尔辛基","uusimaa":"新地区"},
+"IE":{"dublin":"都柏林","leinster":"伦斯特"},
+"PL":{"warsaw":"华沙","warszawa":"华沙","masovianvoivodeship":"马佐夫舍省"},
+"AE":{"dubai":"迪拜","abudhabi":"阿布扎比"},
+"IL":{"telaviv":"特拉维夫"},
+"AT":{"vienna":"维也纳","wien":"维也纳"},
+"ZA":{"johannesburg":"约翰内斯堡","capetown":"开普敦"},
+"NO":{"oslo":"奥斯陆"},
+"DK":{"copenhagen":"哥本哈根"},
+"BE":{"brussels":"布鲁塞尔"},
+"MX":{"mexicocity":"墨西哥城"},
+"AR":{"buenosaires":"布宜诺斯艾利斯"},
+"CZ":{"prague":"布拉格","praha":"布拉格"},
+"PT":{"lisbon":"里斯本"},
+"IS":{"reykjavik":"雷克雅未克"},
+"HU":{"budapest":"布达佩斯"},
+"RO":{"bucharest":"布加勒斯特"},
+"UA":{"kyiv":"基辅","kiev":"基辅"}
+};
+
+// 只有拼音在表中唯一且缺少省份时才允许跨省匹配。
+const UNIQUE_CITY = Object.create(null);
+for (const cities of Object.values(CN_CITIES)) {
+for (const [key,city] of Object.entries(cities)) {
+if (key in UNIQUE_CITY && UNIQUE_CITY[key] !== city) UNIQUE_CITY[key] = "";
+else UNIQUE_CITY[key] = city;
+}
 }
 
-function stripCitySuffix(value) {
-return cleanAreaName(value)
-.replace(/市$/, "")
-.replace(/地区$/, "")
-.replace(/自治州$/, "")
-.replace(/盟$/, "");
+function placeKey(s) {
+return cleanAreaName(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+.replace(/[\s.‘’'\u002d]/g,"");
+}
+function placeName(dict,key) {
+return dict && Object.prototype.hasOwnProperty.call(dict,key) ? dict[key] : "";
+}
+const PROVINCE_BY_KEY = Object.create(null);
+for(const [en,cn] of Object.entries(CN_PROVINCE_EN)) PROVINCE_BY_KEY[placeKey(en)]=cn;
+Object.assign(PROVINCE_BY_KEY,{neimenggu:"内蒙古",neimengol:"内蒙古",sinkiang:"新疆",kwangtung:"广东",heilungkiang:"黑龙江",taiwan:"台湾",hongkong:"香港",macau:"澳门",macao:"澳门"});
+function normalizeProvinceCN(value) {
+const raw=toSimplified(cleanAreaName(value));
+const name=raw.replace(/(?:维吾尔|壮族|回族)?自治区$|特别行政区$|省$/,"");
+const key=placeKey(name).replace(/(?:(?:zhuang|hui|uygur|uighur|uyghur)?autonomousregion|(?:zhuangzu|huizu|weiwuer)?zizhiqu|province|sheng|specialadministrativeregion|sar)$/,"");
+return PROVINCE_BY_KEY[key] || name;
+}
+function localCity(raw,province) {
+const name=toSimplified(cleanAreaName(raw)).replace(/市$|地区$|自治州$/,"");
+const key=placeKey(name);
+const dict=province==="台湾"?TW_PLACES:province?CN_CITIES[province]:UNIQUE_CITY;
+return placeName(dict,key)||placeName(dict,key.replace(/(?:city|shi)$/,""))||name;
+}
+function localWorldName(name,code) {
+const key=placeKey(name);
+const dict=WORLD_PLACES[code];
+if(!dict) return name;
+const base=code==="JP"?key.replace(/(?:prefecture|ken|shi|ku|fu|city)$/,""):key.replace(/(?:municipality|city|province|region|state)$/,"");
+return placeName(dict,key)||placeName(dict,base)||name;
 }
 
 const HK_DISTRICTS = {
+"kowloon":"九龙","hong kong island":"香港岛","new territories":"新界","central":"中环","causeway bay":"铜锣湾","mong kok":"旺角","tsim sha tsui":"尖沙咀","tseung kwan o":"将军澳","tai kok tsui":"大角咀","shatin":"沙田","fo tan":"火炭","tai wan":"大湾","sheung wan":"上环","cheung sha wan":"长沙湾",
 "central and western": "中西区", "central and western district": "中西区",
 "eastern": "东区", "eastern district": "东区",
 "southern": "南区", "southern district": "南区",
@@ -602,6 +697,7 @@ const HK_DISTRICTS = {
 };
 
 const MO_DISTRICTS = {
+"taipa":"氹仔","macau peninsula":"澳门半岛","macao peninsula":"澳门半岛",
 "nossa senhora de fatima": "花地玛", "nossa senhora de fátima": "花地玛",
 "santo antonio": "圣安多尼", "santo antónio": "圣安多尼",
 "sao lazaro": "望德堂", "são lázaro": "望德堂",
@@ -616,22 +712,17 @@ if (!name) return "";
 
 if (code === "HK") {
 const key = name.toLowerCase();
-if (HK_DISTRICTS[key]) return HK_DISTRICTS[key];
+if (placeName(HK_DISTRICTS,key)) return HK_DISTRICTS[key];
 return name.replace(/\s+district$/i, "").replace(/区$/, "");
 }
 if (code === "MO") {
 const key = name.toLowerCase();
-if (MO_DISTRICTS[key]) return MO_DISTRICTS[key];
+if (placeName(MO_DISTRICTS,key)) return MO_DISTRICTS[key];
 return name.replace(/\s+(parish|district)$/i, "").replace(/堂区$/, "").replace(/区$/, "");
 }
 if (code === "TW") {
-const TW_CITIES_EN = {
-taipei: "台北", "new taipei": "新北", taoyuan: "桃园", taichung: "台中",
-tainan: "台南", kaohsiung: "高雄", keelung: "基隆", hsinchu: "新竹", chiayi: "嘉义"
-};
-const en = TW_CITIES_EN[name.toLowerCase()];
-if (en) return en;
-return name.replace(/\s+(county|city)$/i, "").replace(/县$/, "").replace(/市$/, "");
+const base=name.replace(/[\s-]+(county|city|shi|hsien)$/i, "").replace(/[县市]$/, "");
+return placeName(TW_PLACES,placeKey(base)) || base;
 }
 return name;
 }
@@ -646,52 +737,56 @@ return name;
 // （杜绝 新加坡 · North West · 新加坡 这类国家名重复）。
 // =====================================
 
-// 加权投票：IPPure（3）、ipquery / ipapi.is（2），
-// db-ip / geojs / CF 权重 1；CleanIP / ip.sb 只提供字段兜底、不参与国家
-// 投票（权重 0）。这些权重是展示策略，不能解释为实测准确率。
-// 同分时由支持方里的最高权重决定。
+// 地区按有效来源数量排序，票数相同时才比较权重总和、最高单项权重。
+// CleanIP / ip.sb 的权重为 0，仅在没有其他地区代码时兜底。
 function voteCountryCode(records) {
 const tally = {};
+let fallback = "";
 for (const r of records || []) {
 const c = String(r?.code || "").trim().toUpperCase();
 if (!/^[A-Z]{2}$/.test(c)) continue;
 const w = typeof r.weight === "number"? r.weight: 1;
-if (!tally[c]) tally[c] = { score: 0, best: 0 };
+if (w <= 0) {
+if (!fallback) fallback = c;
+continue;
+}
+if (!tally[c]) tally[c] = { count: 0, score: 0, best: 0 };
+tally[c].count += 1;
 tally[c].score += w;
 if (w > tally[c].best) tally[c].best = w;
 }
-const sorted = Object.entries(tally).sort((a, b) => b[1].score - a[1].score || b[1].best - a[1].best);
-return sorted.length? sorted[0][0]: "";
+const sorted = Object.entries(tally).sort((a, b) =>
+b[1].count - a[1].count || b[1].score - a[1].score || b[1].best - a[1].best);
+return sorted.length ? sorted[0][0] : fallback;
 }
 
 // 繁体 -> 简体（地名常用字）：部分来源对港澳台及海外地区返回繁体名
 // （如 臺北 / 桃園 / 觀塘），显示前统一转简体。
 const TRAD_TO_SIMP = {
-"臺": "台", "灣": "湾", "廣": "广", "東": "东", "門": "门", "區": "区", "縣": "县",
-"鄉": "乡", "鎮": "镇", "島": "岛", "嶼": "屿", "龍": "龙", "鳳": "凤", "馬": "马",
-"雲": "云", "蘭": "兰", "蓮": "莲", "園": "园", "義": "义", "橋": "桥", "頭": "头",
-"圍": "围", "溝": "沟", "漁": "渔", "興": "兴", "榮": "荣", "華": "华", "萬": "万",
-"豐": "丰", "樂": "乐", "寶": "宝", "樹": "树", "葉": "叶", "蘆": "芦", "崙": "仑",
-"嶺": "岭", "岡": "冈", "場": "场", "廠": "厂", "廟": "庙", "宮": "宫", "濱": "滨",
-"澤": "泽", "潤": "润", "滬": "沪", "長": "长", "慶": "庆", "壽": "寿", "強": "强",
-"寧": "宁", "龜": "龟", "鹽": "盐", "鐵": "铁", "銅": "铜", "銀": "银", "錦": "锦",
-"鏡": "镜", "鐘": "钟", "關": "关", "陽": "阳", "陰": "阴", "陳": "陈", "鄭": "郑",
-"劉": "刘", "楊": "杨", "黃": "黄", "蕭": "萧", "賴": "赖", "謝": "谢", "鍾": "钟",
-"盧": "卢", "顏": "颜", "許": "许", "鄧": "邓", "馮": "冯", "於": "于", "餘": "余",
-"單": "单", "雙": "双", "壢": "坜", "楓": "枫", "機": "机", "國": "国", "際": "际",
-"學": "学", "醫": "医", "館": "馆", "廳": "厅", "處": "处", "線": "线", "號": "号",
-"樓": "楼", "層": "层", "棟": "栋", "鄰": "邻", "愛": "爱", "恆": "恒", "舊": "旧",
-"遠": "远", "內": "内", "圓": "圆", "後": "后", "魚": "鱼", "鳥": "鸟", "鷹": "鹰",
-"鶴": "鹤", "鴨": "鸭", "鵝": "鹅", "雞": "鸡", "豬": "猪", "貓": "猫", "貝": "贝",
-"蝦": "虾", "蠔": "蚝", "鑽": "钻", "貴": "贵", "麗": "丽", "觀": "观", "賞": "赏",
-"遊": "游", "舖": "铺", "礦": "矿", "電": "电", "燈": "灯", "車": "车", "飛": "飞",
-"風": "风", "霧": "雾", "峽": "峡", "灘": "滩", "碼": "码", "徑": "径", "莊": "庄",
-"將": "将", "軍": "军", "調": "调", "顯": "显", "烏": "乌", "環": "环", "來": "来",
-"亞": "亚", "檳": "槟", "靂": "雳", "繩": "绳", "韓": "韩", "圖": "图", "書": "书",
-"體": "体", "運": "运", "動": "动", "購": "购", "業": "业", "農": "农", "聽": "听",
-"濤": "涛", "鰂": "鲗", "廈": "厦", "匯": "汇", "瀋": "沈", "魯": "鲁", "遼": "辽",
-"連": "连", "營": "营", "盤": "盘", "鋼": "钢", "順": "顺", "蓋": "盖", "綏": "绥",
-"啟": "启", "瓊": "琼", "瑪": "玛", "爾": "尔", "齊": "齐", "澀": "涩", "澁": "涩"
+"縱":"纵", "連":"连", "蘇":"苏", "陝":"陕", "肅":"肃", "貢":"贡", "漢":"汉", "陸":"陆", "濟":"济", "濰":"潍",
+"蕪":"芜", "綿":"绵", "蘭":"兰", "堅":"坚", "彎":"弯", "貓":"猫", "貿":"贸", "寬":"宽", "長":"长", "溫":"温",
+"錫":"锡", "鹹":"咸", "瀘":"泸", "倉":"仓", "濱":"滨", "瀾":"澜", "鄉":"乡", "營":"营", "徵":"征", "萬":"万",
+"鹼":"碱", "紐":"纽", "濃":"浓", "類":"类", "繼":"继", "貴":"贵", "壯":"壮", "維":"维", "鳴":"鸣", "雜":"杂",
+"門":"门", "慮":"虑", "歸":"归", "灣":"湾", "臺":"台", "廣":"广", "東":"东", "區":"区", "縣":"县", "鎮":"镇",
+"島":"岛", "嶼":"屿", "龍":"龙", "鳳":"凤", "馬":"马", "雲":"云", "蓮":"莲", "園":"园", "義":"义", "橋":"桥",
+"頭":"头", "圍":"围", "溝":"沟", "漁":"渔", "興":"兴", "榮":"荣", "華":"华", "豐":"丰", "樂":"乐", "寶":"宝",
+"樹":"树", "葉":"叶", "蘆":"芦", "崙":"仑", "嶺":"岭", "岡":"冈", "場":"场", "廠":"厂", "廟":"庙", "宮":"宫",
+"澤":"泽", "潤":"润", "滬":"沪", "慶":"庆", "壽":"寿", "強":"强", "寧":"宁", "龜":"龟", "鹽":"盐", "鐵":"铁",
+"銅":"铜", "銀":"银", "錦":"锦", "鏡":"镜", "鐘":"钟", "關":"关", "陽":"阳", "陰":"阴", "陳":"陈", "鄭":"郑",
+"劉":"刘", "楊":"杨", "黃":"黄", "蕭":"萧", "賴":"赖", "謝":"谢", "鍾":"钟", "盧":"卢", "顏":"颜", "許":"许",
+"鄧":"邓", "馮":"冯", "於":"于", "餘":"余", "單":"单", "雙":"双", "壢":"坜", "楓":"枫", "機":"机", "國":"国",
+"際":"际", "學":"学", "醫":"医", "館":"馆", "廳":"厅", "處":"处", "線":"线", "號":"号", "樓":"楼", "層":"层",
+"棟":"栋", "鄰":"邻", "愛":"爱", "恆":"恒", "舊":"旧", "遠":"远", "內":"内", "圓":"圆", "後":"后", "魚":"鱼",
+"鳥":"鸟", "鷹":"鹰", "鶴":"鹤", "鴨":"鸭", "鵝":"鹅", "雞":"鸡", "豬":"猪", "貝":"贝", "蝦":"虾", "蠔":"蚝",
+"鑽":"钻", "麗":"丽", "觀":"观", "賞":"赏", "遊":"游", "舖":"铺", "礦":"矿", "電":"电", "燈":"灯", "車":"车",
+"飛":"飞", "風":"风", "霧":"雾", "峽":"峡", "灘":"滩", "碼":"码", "徑":"径", "莊":"庄", "將":"将", "軍":"军",
+"調":"调", "顯":"显", "烏":"乌", "環":"环", "來":"来", "亞":"亚", "檳":"槟", "靂":"雳", "繩":"绳", "韓":"韩",
+"圖":"图", "書":"书", "體":"体", "運":"运", "動":"动", "購":"购", "業":"业", "農":"农", "聽":"听", "濤":"涛",
+"鰂":"鲗", "廈":"厦", "匯":"汇", "瀋":"沈", "魯":"鲁", "遼":"辽", "盤":"盘", "鋼":"钢", "順":"顺", "蓋":"盖",
+"綏":"绥", "啟":"启", "瓊":"琼", "瑪":"玛", "爾":"尔", "齊":"齐", "澀":"涩", "澁":"涩", "無":"无", "資":"资",
+"達":"达", "涼":"凉", "邊":"边", "婁":"娄", "潁":"颍", "響":"响", "棗":"枣", "滄":"沧", "壩":"坝", "臨":"临",
+"斷":"断", "張":"张", "鎖":"锁", "劃":"划", "靈":"灵", "靜":"静", "滅":"灭", "瑣":"琐", "騰":"腾", "檯":"台",
+"曉":"晓"
 };
 
 function toSimplified(s) {
@@ -716,7 +811,7 @@ const records = [];
 for (const f of fallbacks || []) {
 if (!f) continue;
 records.push({
-code: String(f.countryCode || "").toUpperCase(),
+code: String(f.countryCode || EN_NAME_TO_CODE[cleanAreaName(f.country).toLowerCase()] || "").toUpperCase(),
 country: f.country || "",
 region: f.region || "",
 city: f.city || "",
@@ -732,12 +827,285 @@ return records;
 }
 
 
+// 离线简体地区名，基于 Intl.DisplayNames (zh-CN)。
 const GEO_COUNTRY_NAMES = {
-CN: "中国", HK: "香港", MO: "澳门", TW: "台湾", SG: "新加坡",
-JP: "日本", KR: "韩国", US: "美国", GB: "英国", DE: "德国",
-FR: "法国", AU: "澳大利亚", CA: "加拿大", NL: "荷兰", CH: "瑞士",
-IT: "意大利", ES: "西班牙", RU: "俄罗斯", IN: "印度", TH: "泰国",
-VN: "越南", MY: "马来西亚", ID: "印度尼西亚", PH: "菲律宾", TR: "土耳其"
+"AC":"阿森松岛",
+"AD":"安道尔",
+"AE":"阿拉伯联合酋长国",
+"AF":"阿富汗",
+"AG":"安提瓜和巴布达",
+"AI":"安圭拉",
+"AL":"阿尔巴尼亚",
+"AM":"亚美尼亚",
+"AN":"库拉索",
+"AO":"安哥拉",
+"AQ":"南极洲",
+"AR":"阿根廷",
+"AS":"美属萨摩亚",
+"AT":"奥地利",
+"AU":"澳大利亚",
+"AW":"阿鲁巴",
+"AX":"奥兰群岛",
+"AZ":"阿塞拜疆",
+"BA":"波斯尼亚和黑塞哥维那",
+"BB":"巴巴多斯",
+"BD":"孟加拉国",
+"BE":"比利时",
+"BF":"布基纳法索",
+"BG":"保加利亚",
+"BH":"巴林",
+"BI":"布隆迪",
+"BJ":"贝宁",
+"BL":"圣巴泰勒米",
+"BM":"百慕大",
+"BN":"文莱",
+"BO":"玻利维亚",
+"BQ":"荷属加勒比区",
+"BR":"巴西",
+"BS":"巴哈马",
+"BT":"不丹",
+"BU":"缅甸",
+"BV":"布韦岛",
+"BW":"博茨瓦纳",
+"BY":"白俄罗斯",
+"BZ":"伯利兹",
+"CA":"加拿大",
+"CC":"科科斯（基林）群岛",
+"CD":"刚果（金）",
+"CF":"中非共和国",
+"CG":"刚果（布）",
+"CH":"瑞士",
+"CI":"科特迪瓦",
+"CK":"库克群岛",
+"CL":"智利",
+"CM":"喀麦隆",
+"CN":"中国",
+"CO":"哥伦比亚",
+"CP":"克利珀顿岛",
+"CQ":"萨克岛",
+"CR":"哥斯达黎加",
+"CS":"塞尔维亚",
+"CU":"古巴",
+"CV":"佛得角",
+"CW":"库拉索",
+"CX":"圣诞岛",
+"CY":"塞浦路斯",
+"CZ":"捷克",
+"DD":"德国",
+"DE":"德国",
+"DG":"迪戈加西亚岛",
+"DJ":"吉布提",
+"DK":"丹麦",
+"DM":"多米尼克",
+"DO":"多米尼加共和国",
+"DY":"贝宁",
+"DZ":"阿尔及利亚",
+"EA":"休达及梅利利亚",
+"EC":"厄瓜多尔",
+"EE":"爱沙尼亚",
+"EG":"埃及",
+"EH":"西撒哈拉",
+"ER":"厄立特里亚",
+"ES":"西班牙",
+"ET":"埃塞俄比亚",
+"EU":"欧盟",
+"EZ":"欧元区",
+"FI":"芬兰",
+"FJ":"斐济",
+"FK":"福克兰群岛",
+"FM":"密克罗尼西亚",
+"FO":"法罗群岛",
+"FR":"法国",
+"FX":"法国",
+"GA":"加蓬",
+"GB":"英国",
+"GD":"格林纳达",
+"GE":"格鲁吉亚",
+"GF":"法属圭亚那",
+"GG":"根西岛",
+"GH":"加纳",
+"GI":"直布罗陀",
+"GL":"格陵兰",
+"GM":"冈比亚",
+"GN":"几内亚",
+"GP":"瓜德罗普",
+"GQ":"赤道几内亚",
+"GR":"希腊",
+"GS":"南乔治亚和南桑威奇群岛",
+"GT":"危地马拉",
+"GU":"关岛",
+"GW":"几内亚比绍",
+"GY":"圭亚那",
+"HK":"香港",
+"HM":"赫德岛和麦克唐纳群岛",
+"HN":"洪都拉斯",
+"HR":"克罗地亚",
+"HT":"海地",
+"HU":"匈牙利",
+"HV":"布基纳法索",
+"IC":"加纳利群岛",
+"ID":"印度尼西亚",
+"IE":"爱尔兰",
+"IL":"以色列",
+"IM":"马恩岛",
+"IN":"印度",
+"IO":"英属印度洋领地",
+"IQ":"伊拉克",
+"IR":"伊朗",
+"IS":"冰岛",
+"IT":"意大利",
+"JE":"泽西岛",
+"JM":"牙买加",
+"JO":"约旦",
+"JP":"日本",
+"KE":"肯尼亚",
+"KG":"吉尔吉斯斯坦",
+"KH":"柬埔寨",
+"KI":"基里巴斯",
+"KM":"科摩罗",
+"KN":"圣基茨和尼维斯",
+"KP":"朝鲜",
+"KR":"韩国",
+"KW":"科威特",
+"KY":"开曼群岛",
+"KZ":"哈萨克斯坦",
+"LA":"老挝",
+"LB":"黎巴嫩",
+"LC":"圣卢西亚",
+"LI":"列支敦士登",
+"LK":"斯里兰卡",
+"LR":"利比里亚",
+"LS":"莱索托",
+"LT":"立陶宛",
+"LU":"卢森堡",
+"LV":"拉脱维亚",
+"LY":"利比亚",
+"MA":"摩洛哥",
+"MC":"摩纳哥",
+"MD":"摩尔多瓦",
+"ME":"黑山",
+"MF":"法属圣马丁",
+"MG":"马达加斯加",
+"MH":"马绍尔群岛",
+"MK":"北马其顿",
+"ML":"马里",
+"MM":"缅甸",
+"MN":"蒙古",
+"MO":"澳门",
+"MP":"北马里亚纳群岛",
+"MQ":"马提尼克",
+"MR":"毛里塔尼亚",
+"MS":"蒙特塞拉特",
+"MT":"马耳他",
+"MU":"毛里求斯",
+"MV":"马尔代夫",
+"MW":"马拉维",
+"MX":"墨西哥",
+"MY":"马来西亚",
+"MZ":"莫桑比克",
+"NA":"纳米比亚",
+"NC":"新喀里多尼亚",
+"NE":"尼日尔",
+"NF":"诺福克岛",
+"NG":"尼日利亚",
+"NH":"瓦努阿图",
+"NI":"尼加拉瓜",
+"NL":"荷兰",
+"NO":"挪威",
+"NP":"尼泊尔",
+"NR":"瑙鲁",
+"NU":"纽埃",
+"NZ":"新西兰",
+"OM":"阿曼",
+"PA":"巴拿马",
+"PE":"秘鲁",
+"PF":"法属波利尼西亚",
+"PG":"巴布亚新几内亚",
+"PH":"菲律宾",
+"PK":"巴基斯坦",
+"PL":"波兰",
+"PM":"圣皮埃尔和密克隆群岛",
+"PN":"皮特凯恩群岛",
+"PR":"波多黎各",
+"PS":"巴勒斯坦领土",
+"PT":"葡萄牙",
+"PW":"帕劳",
+"PY":"巴拉圭",
+"QA":"卡塔尔",
+"QO":"大洋洲边远群岛",
+"RE":"留尼汪",
+"RH":"津巴布韦",
+"RO":"罗马尼亚",
+"RS":"塞尔维亚",
+"RU":"俄罗斯",
+"RW":"卢旺达",
+"SA":"沙特阿拉伯",
+"SB":"所罗门群岛",
+"SC":"塞舌尔",
+"SD":"苏丹",
+"SE":"瑞典",
+"SG":"新加坡",
+"SH":"圣赫勒拿",
+"SI":"斯洛文尼亚",
+"SJ":"斯瓦尔巴和扬马延",
+"SK":"斯洛伐克",
+"SL":"塞拉利昂",
+"SM":"圣马力诺",
+"SN":"塞内加尔",
+"SO":"索马里",
+"SR":"苏里南",
+"SS":"南苏丹",
+"ST":"圣多美和普林西比",
+"SU":"俄罗斯",
+"SV":"萨尔瓦多",
+"SX":"荷属圣马丁",
+"SY":"叙利亚",
+"SZ":"斯威士兰",
+"TA":"特里斯坦-达库尼亚群岛",
+"TC":"特克斯和凯科斯群岛",
+"TD":"乍得",
+"TF":"法属南部领地",
+"TG":"多哥",
+"TH":"泰国",
+"TJ":"塔吉克斯坦",
+"TK":"托克劳",
+"TL":"东帝汶",
+"TM":"土库曼斯坦",
+"TN":"突尼斯",
+"TO":"汤加",
+"TP":"东帝汶",
+"TR":"土耳其",
+"TT":"特立尼达和多巴哥",
+"TV":"图瓦卢",
+"TW":"台湾",
+"TZ":"坦桑尼亚",
+"UA":"乌克兰",
+"UG":"乌干达",
+"UK":"英国",
+"UM":"美国本土外小岛屿",
+"UN":"联合国",
+"US":"美国",
+"UY":"乌拉圭",
+"UZ":"乌兹别克斯坦",
+"VA":"梵蒂冈",
+"VC":"圣文森特和格林纳丁斯",
+"VD":"越南",
+"VE":"委内瑞拉",
+"VG":"英属维尔京群岛",
+"VI":"美属维尔京群岛",
+"VN":"越南",
+"VU":"瓦努阿图",
+"WF":"瓦利斯和富图纳",
+"WS":"萨摩亚",
+"XK":"科索沃",
+"YD":"也门",
+"YE":"也门",
+"YT":"马约特",
+"YU":"塞尔维亚",
+"ZA":"南非",
+"ZM":"赞比亚",
+"ZR":"刚果（金）",
+"ZW":"津巴布韦"
 };
 
 // 同一国家的其他语言写法（用于识别“城市名其实就是国家名”的重复）
@@ -753,11 +1121,274 @@ ID: ["indonesia"], PH: ["philippines"], TR: ["turkey", "türkiye"]
 };
 
 // 兼容缺少国家代码的英文国家名。
-const EN_NAME_TO_CODE = {};
+const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
+"ascension island":"AC",
+"andorra":"AD",
+"united arab emirates":"AE",
+"afghanistan":"AF",
+"antigua & barbuda":"AG",
+"anguilla":"AI",
+"albania":"AL",
+"armenia":"AM",
+"curaçao":"CW",
+"angola":"AO",
+"antarctica":"AQ",
+"argentina":"AR",
+"american samoa":"AS",
+"austria":"AT",
+"australia":"AU",
+"aruba":"AW",
+"åland islands":"AX",
+"azerbaijan":"AZ",
+"bosnia & herzegovina":"BA",
+"barbados":"BB",
+"bangladesh":"BD",
+"belgium":"BE",
+"burkina faso":"HV",
+"bulgaria":"BG",
+"bahrain":"BH",
+"burundi":"BI",
+"benin":"DY",
+"st. barthélemy":"BL",
+"bermuda":"BM",
+"brunei":"BN",
+"bolivia":"BO",
+"caribbean netherlands":"BQ",
+"brazil":"BR",
+"bahamas":"BS",
+"bhutan":"BT",
+"myanmar (burma)":"MM",
+"bouvet island":"BV",
+"botswana":"BW",
+"belarus":"BY",
+"belize":"BZ",
+"canada":"CA",
+"cocos (keeling) islands":"CC",
+"congo - kinshasa":"ZR",
+"central african republic":"CF",
+"congo - brazzaville":"CG",
+"switzerland":"CH",
+"côte d’ivoire":"CI",
+"cook islands":"CK",
+"chile":"CL",
+"cameroon":"CM",
+"china":"CN",
+"colombia":"CO",
+"clipperton island":"CP",
+"sark":"CQ",
+"costa rica":"CR",
+"serbia":"YU",
+"cuba":"CU",
+"cape verde":"CV",
+"christmas island":"CX",
+"cyprus":"CY",
+"czechia":"CZ",
+"germany":"DE",
+"diego garcia":"DG",
+"djibouti":"DJ",
+"denmark":"DK",
+"dominica":"DM",
+"dominican republic":"DO",
+"algeria":"DZ",
+"ceuta & melilla":"EA",
+"ecuador":"EC",
+"estonia":"EE",
+"egypt":"EG",
+"western sahara":"EH",
+"eritrea":"ER",
+"spain":"ES",
+"ethiopia":"ET",
+"european union":"EU",
+"eurozone":"EZ",
+"finland":"FI",
+"fiji":"FJ",
+"falkland islands":"FK",
+"micronesia":"FM",
+"faroe islands":"FO",
+"france":"FX",
+"gabon":"GA",
+"united kingdom":"UK",
+"grenada":"GD",
+"georgia":"GE",
+"french guiana":"GF",
+"guernsey":"GG",
+"ghana":"GH",
+"gibraltar":"GI",
+"greenland":"GL",
+"gambia":"GM",
+"guinea":"GN",
+"guadeloupe":"GP",
+"equatorial guinea":"GQ",
+"greece":"GR",
+"south georgia & south sandwich islands":"GS",
+"guatemala":"GT",
+"guam":"GU",
+"guinea-bissau":"GW",
+"guyana":"GY",
+"hong kong sar china":"HK",
+"heard & mcdonald islands":"HM",
+"honduras":"HN",
+"croatia":"HR",
+"haiti":"HT",
+"hungary":"HU",
+"canary islands":"IC",
+"indonesia":"ID",
+"ireland":"IE",
+"israel":"IL",
+"isle of man":"IM",
+"india":"IN",
+"british indian ocean territory":"IO",
+"iraq":"IQ",
+"iran":"IR",
+"iceland":"IS",
+"italy":"IT",
+"jersey":"JE",
+"jamaica":"JM",
+"jordan":"JO",
+"japan":"JP",
+"kenya":"KE",
+"kyrgyzstan":"KG",
+"cambodia":"KH",
+"kiribati":"KI",
+"comoros":"KM",
+"st. kitts & nevis":"KN",
+"north korea":"KP",
+"south korea":"KR",
+"kuwait":"KW",
+"cayman islands":"KY",
+"kazakhstan":"KZ",
+"laos":"LA",
+"lebanon":"LB",
+"st. lucia":"LC",
+"liechtenstein":"LI",
+"sri lanka":"LK",
+"liberia":"LR",
+"lesotho":"LS",
+"lithuania":"LT",
+"luxembourg":"LU",
+"latvia":"LV",
+"libya":"LY",
+"morocco":"MA",
+"monaco":"MC",
+"moldova":"MD",
+"montenegro":"ME",
+"st. martin":"MF",
+"madagascar":"MG",
+"marshall islands":"MH",
+"north macedonia":"MK",
+"mali":"ML",
+"mongolia":"MN",
+"macao sar china":"MO",
+"northern mariana islands":"MP",
+"martinique":"MQ",
+"mauritania":"MR",
+"montserrat":"MS",
+"malta":"MT",
+"mauritius":"MU",
+"maldives":"MV",
+"malawi":"MW",
+"mexico":"MX",
+"malaysia":"MY",
+"mozambique":"MZ",
+"namibia":"NA",
+"new caledonia":"NC",
+"niger":"NE",
+"norfolk island":"NF",
+"nigeria":"NG",
+"vanuatu":"VU",
+"nicaragua":"NI",
+"netherlands":"NL",
+"norway":"NO",
+"nepal":"NP",
+"nauru":"NR",
+"niue":"NU",
+"new zealand":"NZ",
+"oman":"OM",
+"panama":"PA",
+"peru":"PE",
+"french polynesia":"PF",
+"papua new guinea":"PG",
+"philippines":"PH",
+"pakistan":"PK",
+"poland":"PL",
+"st. pierre & miquelon":"PM",
+"pitcairn islands":"PN",
+"puerto rico":"PR",
+"palestinian territories":"PS",
+"portugal":"PT",
+"palau":"PW",
+"paraguay":"PY",
+"qatar":"QA",
+"outlying oceania":"QO",
+"réunion":"RE",
+"zimbabwe":"ZW",
+"romania":"RO",
+"russia":"SU",
+"rwanda":"RW",
+"saudi arabia":"SA",
+"solomon islands":"SB",
+"seychelles":"SC",
+"sudan":"SD",
+"sweden":"SE",
+"singapore":"SG",
+"st. helena":"SH",
+"slovenia":"SI",
+"svalbard & jan mayen":"SJ",
+"slovakia":"SK",
+"sierra leone":"SL",
+"san marino":"SM",
+"senegal":"SN",
+"somalia":"SO",
+"suriname":"SR",
+"south sudan":"SS",
+"são tomé & príncipe":"ST",
+"el salvador":"SV",
+"sint maarten":"SX",
+"syria":"SY",
+"eswatini":"SZ",
+"tristan da cunha":"TA",
+"turks & caicos islands":"TC",
+"chad":"TD",
+"french southern territories":"TF",
+"togo":"TG",
+"thailand":"TH",
+"tajikistan":"TJ",
+"tokelau":"TK",
+"timor-leste":"TP",
+"turkmenistan":"TM",
+"tunisia":"TN",
+"tonga":"TO",
+"türkiye":"TR",
+"trinidad & tobago":"TT",
+"tuvalu":"TV",
+"taiwan":"TW",
+"tanzania":"TZ",
+"ukraine":"UA",
+"uganda":"UG",
+"u.s. outlying islands":"UM",
+"united nations":"UN",
+"united states":"US",
+"uruguay":"UY",
+"uzbekistan":"UZ",
+"vatican city":"VA",
+"st. vincent & grenadines":"VC",
+"vietnam":"VN",
+"venezuela":"VE",
+"british virgin islands":"VG",
+"u.s. virgin islands":"VI",
+"wallis & futuna":"WF",
+"samoa":"WS",
+"kosovo":"XK",
+"yemen":"YE",
+"mayotte":"YT",
+"south africa":"ZA",
+"zambia":"ZM"
+});
 for (const [code, names] of Object.entries(GEO_COUNTRY_ALIASES)) {
 for (const n of names) EN_NAME_TO_CODE[n] = code;
 }
 Object.assign(EN_NAME_TO_CODE, {
+serbia: "RS", "congo - kinshasa": "CD", "timor-leste": "TL", "macao sar china":"MO",
 china: "CN", "hong kong": "HK", taiwan: "TW", singapore: "SG", japan: "JP",
 "south korea": "KR", "united states": "US", "united kingdom": "GB"
 });
@@ -832,7 +1463,7 @@ weight: 1
 const records = buildGeoRecords(extras, fallbacks);
 if (!records.length) return null;
 
-// 国家：用代码加权投票，避免中英文字符串对不上
+// 地区按代码投票，避免中英文字符串对不上。
 const countryCode = voteCountryCode(records);
 
 // 一致性过滤：地名只取国家代码与胜出代码相同的记录；
@@ -848,9 +1479,9 @@ sanitizeAreaName((consistent.find(r => r.country) || {}).country || "") ||
 countryCode;
 
 const pickField = field => {
-for (const r of consistent) {
-const v = sanitizeAreaName(r[field]);
-if (v) return v;
+for (const record of consistent) {
+const value = sanitizeAreaName(record[field]);
+if (value) return value;
 }
 return "";
 };
@@ -867,14 +1498,15 @@ hosting: parseBooleanFlag(ipq?.risk?.is_datacenter)
 
 // ---- 中国 ----
 if (countryCode === "CN") {
-const municipality = getMunicipality(regionRaw) || getMunicipality(cityRaw);
+const municipality = getMunicipality(regionRaw) || (!regionRaw && getMunicipality(cityRaw));
 if (municipality) {
 // 直辖市：只显示直辖市本身
 return { country: "中国", countryCode, province: municipality, city: municipality, area: "", isp, flags};
 }
 // 其他：省份 + 城市
 const province = normalizeProvinceCN(regionRaw);
-let city = stripCitySuffix(cityRaw);
+const compatible = consistent.filter(r => !r.region || normalizeProvinceCN(r.region) === province);
+let city = localCity((compatible.find(r => cleanAreaName(r.city)) || {}).city,province);
 if (city && province && city === province) city = ""; // 省会同名等去重
 return { country: "中国", countryCode, province, city, area: "", isp, flags};
 }
@@ -892,8 +1524,9 @@ const ordered = countryCode === "TW"? [cityRaw, regionRaw]: [regionRaw, cityRaw]
 let area = "";
 for (const cand of ordered) {
 if (cand &&!generics.includes(cand.toLowerCase())) {
-area = normalizeSpecialArea(cand, countryCode);
-if (area) break;
+const candidate = normalizeSpecialArea(cand, countryCode);
+if (!area) area = candidate;
+if (/[\u3400-\u9fff]/.test(candidate)) { area = candidate; break; }
 }
 }
 return { country: GEO_COUNTRY_NAMES[countryCode], countryCode, province: "", city: "", area, isp, flags};
@@ -922,11 +1555,12 @@ const aliases = new Set(
 );
 const parts = [];
 const pushPart = value => {
-const s = toSimplified(cleanAreaName(value));
+const raw = toSimplified(cleanAreaName(value));
+const s = parts.length ? localWorldName(raw,code) : raw;
 if (!s) return;
 const lower = s.toLowerCase();
 if (parts.some(p => p.toLowerCase() === lower)) return; // 与已显示部分完全重复
-if (parts.length && aliases.has(lower)) return; // 国家名又以地区/城市形式重复出现
+if (parts.length && (aliases.has(lower) || EN_NAME_TO_CODE[lower] === code)) return; // 国家名又以地区/城市形式重复出现
 parts.push(s);
 };
 
@@ -1424,7 +2058,7 @@ function buildIPBlock(name, ip, geo) {
 return [
 `${name}：${ip || "获取失败"}`,
 `IP地区：${formatLocation(geo)}`,
-`运营商： ${geo?.isp || "未知"}`
+`运营商：${geo?.isp || "未知"}`
 ].join("\n");
 }
 
@@ -1533,7 +2167,7 @@ const entranceIP = entranceResult.ip;
 const entranceGeo = entranceIP && entranceIP === outboundIP ? outboundGeo : entranceResult.geo;
 
 const score = pureData?.score;
-const riskText = score == null ? "—" : score + " / 100 · IPPure";
+const riskText = score == null ? "—" : score + " / 100";
 const type = getIPType(pureData, cleanData, outboundGeo?.flags);
 
 const content = [
@@ -1541,7 +2175,7 @@ entranceResult.nodeName || "未知",
 "",
 `IP类型：${type.type}`,
 `IP属性：${type.attribute}`,
-`风控值： ${riskText}`,
+`风控值：${riskText}`,
 "",
 buildIPBlock("入口IP", entranceIP, entranceGeo),
 "",
@@ -1561,7 +2195,6 @@ try {
 const entranceBaseline = await snapshotEntranceBaseline();
 const sources = await getOutboundSources();
 if (!sources.ip) return finish("未取得可用的公网出口。", "error");
-if (sources.consensus === "split") return finish("落地IP：—", "ok");
 if (sources.consensus === "single") return finish("仅一个来源返回 " + sources.ip + "，未交叉验证。", "warn");
 const panel = await buildPanelAttempt(sources, entranceBaseline);
 finish(panel, "ok");
