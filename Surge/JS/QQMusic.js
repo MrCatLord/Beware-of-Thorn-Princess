@@ -42,7 +42,7 @@ function clean(v) {
   }); return r;
 }
 function save(v) { if ($persistentStore.write(JSON.stringify(clean(v)), KEY) !== true) throw new Error('保存失败'); }
-function notify(body) { if (opts.Notify) $notification.post('QQ音乐 v2','',body); }
+function notify(body) { if (opts.Notify) $notification.post('QQ音乐','',body); }
 function finish() {
   if (lines.length) { const safe = lines.join('\n'); console.log(safe); notify(safe); }
   $done({});
