@@ -1,11 +1,11 @@
 #!name=QQ音乐每日签到
-#!desc=绿钻与金币签到、仅领取已完成免费任务。使用前需上传脚本至仓库 Surge/JS/QQMusic-v2.js。
+#!desc=绿钻与金币签到、仅领取已完成免费任务。
 #!arguments=Capture:true,Notify:true,Green:true,Coins:true,Tasks:true,Refresh:true,CronTime:5 9 * * *
 #!arguments-desc=Capture：Cookie获取开关，关闭后仍可使用已保存凭据。Notify：通知。Green：绿钻成长签到。Coins：金币签到及领奖。Tasks：已完成免费任务领奖。Refresh：自动续期。CronTime：五段cron，默认每天09:05；08:30填30 8 * * *。
 
 [Script]
-QQMusic v2 Capture = type=http-request,pattern=^https://(?:u|u6|u9)\.y\.qq\.com/cgi-bin/music[us]\.fcg,requires-body=true,max-size=262144,timeout=10,engine=jsc,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic-v2.js,argument=Capture={{{Capture}}}&Notify={{{Notify}}}&Green={{{Green}}}&Coins={{{Coins}}}&Tasks={{{Tasks}}}&Refresh={{{Refresh}}}&Action=run
-QQMusic v2 Daily = type=cron,cronexp="{{{CronTime}}}",timeout=100,wake-system=1,engine=jsc,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic-v2.js,argument=Capture={{{Capture}}}&Notify={{{Notify}}}&Green={{{Green}}}&Coins={{{Coins}}}&Tasks={{{Tasks}}}&Refresh={{{Refresh}}}&Action=run
+QQMusic Capture = type=http-request,pattern=^https://(?:u|u6|u9)\.y\.qq\.com/cgi-bin/music[us]\.fcg,requires-body=true,max-size=262144,timeout=10,engine=jsc,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,argument=Capture={{{Capture}}}&Notify={{{Notify}}}&Green={{{Green}}}&Coins={{{Coins}}}&Tasks={{{Tasks}}}&Refresh={{{Refresh}}}&Action=run
+QQMusic Daily = type=cron,cronexp="{{{CronTime}}}",timeout=100,wake-system=1,engine=jsc,script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/QQMusic.js,argument=Capture={{{Capture}}}&Notify={{{Notify}}}&Green={{{Green}}}&Coins={{{Coins}}}&Tasks={{{Tasks}}}&Refresh={{{Refresh}}}&Action=run
 
 [MITM]
 hostname = %APPEND% u.y.qq.com,u6.y.qq.com,u9.y.qq.com
