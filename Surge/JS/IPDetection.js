@@ -1742,7 +1742,7 @@ if (!sources.ip) return finish("未取得可用的公网出口。", "error");
 if (sources.consensus === "split") return finish("出口结果不一致，暂不显示归属地和评分。请检查分流或双栈出口。", "warn");
 if (sources.consensus === "single") return finish("仅一个来源返回 " + sources.ip + "，未交叉验证。", "warn");
 const panel = await buildPanelAttempt(sources, entranceBaseline);
-const note = sources.conflict ? "出口存在分歧，采用多数结果。\n" : "";
+/**const note = sources.conflict ? "出口存在分歧，采用多数结果。\n" : "";**/
 finish(note + panel.content, panel.isError ? "error" : sources.conflict ? "warn" : "ok");
 } catch (e) {
 finish("检测异常，请稍后重试。", "error");
