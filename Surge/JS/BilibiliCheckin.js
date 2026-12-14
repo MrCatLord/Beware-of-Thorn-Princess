@@ -51,10 +51,14 @@ function akRead() { try { return $persistentStore.read(AK_KEY); } catch (e) { re
 function akWrite(v) { try { return $persistentStore.write(v, AK_KEY); } catch (e) { return false; } }
 // 通知仅用于签到。脚本不输出控制台日志，不把接口文案或异常写入通知。
 var runningCheckin = false;
+function taskState(value) {
+  if (value === true || value === 1 || value === '1' || value === 'true') return true;
+  if (value === false || value === 0 || value === '0' || value === 'false') return false;
+  return null;
+}
 function taskMark(value) {
-  if (value === true || value === 1 || value === '1' || value === 'true') return '✓';
-  if (value === false || value === 0 || value === '0' || value === 'false') return '✗';
-  return '?';
+  var state = taskState(value);
+  return state === null ? '?' : (state ? '✓' : '✗');
 }
 function dailyCoinCount(exp) {
   // 每 10 点当日投币经验折算 1 枚，最多显示 5 枚。缺失值不能当作 0。
@@ -62,7 +66,15 @@ function dailyCoinCount(exp) {
   if (typeof exp !== 'number' || !isFinite(exp) || exp < 0) return '?';
   return Math.min(5, Math.floor(exp / 10));
 }
-function report(state, reward, partial) {
+function rememberReward(S, reward) {
+  if (!S || !reward || typeof reward !== 'object') return;
+  var watch = taskState(reward.watch), share = taskState(reward.share);
+  var coins = dailyCoinCount(reward.coins);
+  if (watch !== null) S.watch = watch;
+  if (share !== null) S.share = share;
+  if (coins !== '?') S.coinCount = coins;
+}
+function report(state, reward, partial, lookupFailed) {
   if (_done || !runningCheckin || !CFG.notify) return;
   var title = 'B站签到', message = '签到异常';
   if (state === 'summary') {
@@ -70,9 +82,13 @@ function report(state, reward, partial) {
     var watch = taskMark(r.watch), share = taskMark(r.share);
     var coins = dailyCoinCount(r.coins);
     message = '观看' + watch + '  分享' + share + '  投币' + coins + '/5';
-    if (watch === '?' || share === '?' || coins === '?') title += ' · 状态未确认';
+    if (lookupFailed) title += ' · 回查失败';
+    else if (watch === '?' || share === '?' || coins === '?') title += ' · 状态未确认';
     else if (watch === '✗' || share === '✗' || coins < CFG.coin || taskMark(r.login) === '✗') title += ' · 部分未完成';
     else if (partial) title += ' · 部分任务未确认';
+  } else if (state === 'not_started') {
+    title += ' · 任务未启动';
+    message = '进度查询失败，签到任务未执行';
   } else if (state === 'login') message = '未签到，请重新登录';
   else if (state === 'network') message = '签到状态未确认';
   try { $notification.post(title, '', message); } catch (ignored) {}
@@ -254,7 +270,7 @@ var form = {}; for (var fk in headers) form[fk] = headers[fk];
 form["Content-Type"] = "application/x-www-form-urlencoded";
 form["Origin"] = "https://www.bilibili.com"; // 写操作接口查 Origin/Referer，缺了容易 -403 访问权限不足
 
-var S = { partial: false, candidates: [], already: 0, r: {}, accessKey: akRead() || "" };
+var S = { partial: false, candidates: [], already: 0, coinCount: null, watch: null, share: null, r: {}, accessKey: akRead() || "" };
 
 // 1) nav：确认登录（访问即完成每日登录经验）
 req({ url: "https://api.bilibili.com/x/web-interface/nav", headers: headers }, function (nav) {
@@ -269,9 +285,10 @@ S.subKey = keyFromUrl(nav.data.wbi_img && nav.data.wbi_img.sub_url);
 
 // 2) 今日经验进度
 req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
-if (!reward || reward.code !== 0 || !reward.data) { report("summary", null); return done(); }
+if (!reward || reward.code !== 0 || !reward.data) { report("not_started"); return done(); }
 S.r = reward.data;
-S.already = Math.floor((S.r.coins || 0) / 10);
+rememberReward(S, S.r);
+S.already = S.coinCount === null ? 0 : S.coinCount;
 if (S.r.watch && S.r.share && S.already >= CFG.coin) return extraTasks(headers, form, S, csrf);
 fetchDynamic(headers, form, S, csrf);
 });
@@ -326,18 +343,18 @@ runTasks(headers, form, S, csrf, video, cid);
 // 4) 观看 -> 分享 -> 投币
 function runTasks(headers, form, S, csrf, video, cid) {
 var doWatch = function (next) {
-if (S.r.watch) return next();
+if (S.watch === true) return next();
 req({ url: "https://api.bilibili.com/x/click-interface/web/heartbeat", method: "POST", headers: form,
 body: "aid=" + video.aid + "&bvid=" + video.bvid + "&cid=" + cid + "&mid=" + S.mid + "&csrf=" + csrf +
 "&played_time=30&realtime=30&start_ts=" + Math.floor(Date.now() / 1000) + "&type=3&dt=2&play_type=1" },
-function (w) { next(); });
+function (w) { if (w && w.code === 0) S.watch = true; next(); });
 };
 doWatch(function () { doShare(headers, form, S, csrf, video, cid, function () { coinLoop(0, CFG.coin - S.already, headers, form, S, csrf); }); });
 }
 
 // 5) 分享：App 签名 /x/share/finish 优先（参考脚本的活接口），失败回退 web 链
 function doShare(headers, form, S, csrf, video, cid, next) {
-if (S.r.share) return next();
+if (S.share === true) return next();
 var webChain = function () { shareWebChain(form, S, csrf, video, next); };
 if (!S.accessKey) {  return webChain(); }
 var link = encodeURIComponent(String(video.short_link || ("https://www.bilibili.com/video/" + video.bvid + "/")).replace(/\\\//g, "/"));
@@ -354,7 +371,7 @@ req({ url: "https://api.bilibili.com/x/share/finish", method: "POST",
 headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA_WEB },
 body: appSignBody(params) },
 function (s) {
-if (s && s.code === 0) { return next(); }
+if (s && s.code === 0) { S.share = true; return next(); }
 webChain();
 });
 }
@@ -375,7 +392,7 @@ var v = order[vi], m = methods[mi];
 var shareForm = {}; for (var sk in form) shareForm[sk] = form[sk];
 shareForm["Referer"] = "https://www.bilibili.com/video/" + v.bvid + "/";
 req({ url: m.url, method: "POST", headers: shareForm, body: m.body(v) }, function (s) {
-if (s && s.code === 0) { return next(); }
+if (s && s.code === 0) { S.share = true; return next(); }
 tryShare(vi, mi + 1);
 });
 };
@@ -390,7 +407,10 @@ var v = S.candidates[idx];
 req({ url: "https://api.bilibili.com/x/web-interface/coin/add", method: "POST", headers: form,
 body: "aid=" + v.aid + "&multiply=1&select_like=1&cross_domain=true&csrf=" + csrf },
 function (c) {
-if (c && c.code === 0) need--;
+if (c && c.code === 0) {
+  need--;
+  if (S.coinCount !== null) S.coinCount = Math.min(5, S.coinCount + 1);
+}
 if (c && (c.code === -104 || c.code === -111)) return extraTasks(headers, form, S, csrf); // -104 今日上限 / -111 csrf失效
 coinLoop(idx + 1, need, headers, form, S, csrf);
 });
@@ -479,7 +499,14 @@ next();
 function finish(headers, S) {
 req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
 var r = reward && reward.code === 0 && reward.data;
-report("summary", r, S.partial);
+if (r) rememberReward(S, r);
+var summary = {
+  watch: S.watch,
+  share: S.share,
+  coins: S.coinCount === null ? null : S.coinCount * 10,
+  login: r && r.login
+};
+report("summary", summary, S.partial, !r);
 done();
 });
 }
