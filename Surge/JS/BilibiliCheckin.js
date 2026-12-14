@@ -49,17 +49,33 @@ function storeRead() { try { return $persistentStore.read(STORE_KEY); } catch (e
 function storeWrite(v) { try { return $persistentStore.write(v, STORE_KEY); } catch (e) {  return false; } }
 function akRead() { try { return $persistentStore.read(AK_KEY); } catch (e) { return null; } }
 function akWrite(v) { try { return $persistentStore.write(v, AK_KEY); } catch (e) { return false; } }
-// 仅输出固定状态，禁止拼接原始数据或异常对象。
-var notices = {
-  login: "需要重新登录", updated: "登录信息已更新", storage: "本地存储异常",
-  network: "暂时无法确认登录状态", error: "执行异常",
-  partial: "部分任务未完成或未确认", ok: "任务已完成"
-};
-function report(state) {
-  if (_done) return;
-  var message = Object.prototype.hasOwnProperty.call(notices, state) ? notices[state] : notices.error;
-  try { console.log("[B站签到] " + message); } catch (ignored) {}
-  try { if (CFG.notify) $notification.post("B站签到", "", message); } catch (ignored) {}
+// 通知仅用于签到。脚本不输出控制台日志，不把接口文案或异常写入通知。
+var runningCheckin = false;
+function taskMark(value) {
+  if (value === true || value === 1 || value === '1' || value === 'true') return '✓';
+  if (value === false || value === 0 || value === '0' || value === 'false') return '✗';
+  return '?';
+}
+function dailyCoinCount(exp) {
+  // 每 10 点当日投币经验折算 1 枚，最多显示 5 枚。缺失值不能当作 0。
+  if (typeof exp === 'string' && /^\d+$/.test(exp)) exp = Number(exp);
+  if (typeof exp !== 'number' || !isFinite(exp) || exp < 0) return '?';
+  return Math.min(5, Math.floor(exp / 10));
+}
+function report(state, reward, partial) {
+  if (_done || !runningCheckin || !CFG.notify) return;
+  var title = 'B站签到', message = '签到异常';
+  if (state === 'summary') {
+    var r = reward || {};
+    var watch = taskMark(r.watch), share = taskMark(r.share);
+    var coins = dailyCoinCount(r.coins);
+    message = '观看' + watch + '  分享' + share + '  投币' + coins + '/5';
+    if (watch === '?' || share === '?' || coins === '?') title += ' · 状态未确认';
+    else if (watch === '✗' || share === '✗' || coins < CFG.coin || taskMark(r.login) === '✗') title += ' · 部分未完成';
+    else if (partial) title += ' · 部分任务未确认';
+  } else if (state === 'login') message = '未签到，请重新登录';
+  else if (state === 'network') message = '签到状态未确认';
+  try { $notification.post(title, '', message); } catch (ignored) {}
 }
 function cookieVal(cookie, name) {
 var m = String(cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
@@ -222,6 +238,7 @@ done({});
 
 // ================= 签到模式 =================
 function taskMode() {
+runningCheckin = true;
 
 var cookie = String(CFG.cookie || "").trim() || storeRead() || "";
 if (String(CFG.cookie || "").trim()) storeWrite(String(CFG.cookie).trim());
@@ -252,7 +269,7 @@ S.subKey = keyFromUrl(nav.data.wbi_img && nav.data.wbi_img.sub_url);
 
 // 2) 今日经验进度
 req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
-if (!reward || reward.code !== 0 || !reward.data) { report("partial"); return done(); }
+if (!reward || reward.code !== 0 || !reward.data) { report("summary", null); return done(); }
 S.r = reward.data;
 S.already = Math.floor((S.r.coins || 0) / 10);
 if (S.r.watch && S.r.share && S.already >= CFG.coin) return extraTasks(headers, form, S, csrf);
@@ -462,8 +479,7 @@ next();
 function finish(headers, S) {
 req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
 var r = reward && reward.code === 0 && reward.data;
-var complete = r && r.login && r.watch && r.share && (CFG.coin === 0 || Number(r.coins) >= CFG.coin * 10);
-report(complete && !S.partial ? "ok" : "partial");
+report("summary", r, S.partial);
 done();
 });
 }
