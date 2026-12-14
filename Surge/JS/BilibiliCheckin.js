@@ -347,7 +347,17 @@ if (S.watch === true) return next();
 req({ url: "https://api.bilibili.com/x/click-interface/web/heartbeat", method: "POST", headers: form,
 body: "aid=" + video.aid + "&bvid=" + video.bvid + "&cid=" + cid + "&mid=" + S.mid + "&csrf=" + csrf +
 "&played_time=30&realtime=30&start_ts=" + Math.floor(Date.now() / 1000) + "&type=3&dt=2&play_type=1" },
-function (w) { if (w && w.code === 0) S.watch = true; next(); });
+function (w) {
+  // 心跳接受不等于观看任务已记账；成功后再用历史上报接口写入观看记录。
+  if (!w || w.code !== 0) { next(); return; }
+  S.watch = null;
+  req({ url: "https://api.bilibili.com/x/v2/history/report", method: "POST", headers: form,
+    body: "aid=" + video.aid + "&cid=" + cid + "&progress=30&csrf=" + csrf },
+  function (history) {
+    if (!history || history.code !== 0) S.partial = true;
+    next();
+  });
+});
 };
 doWatch(function () { doShare(headers, form, S, csrf, video, cid, function () { coinLoop(0, CFG.coin - S.already, headers, form, S, csrf); }); });
 }
