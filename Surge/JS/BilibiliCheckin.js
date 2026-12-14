@@ -29,7 +29,6 @@ vip: true // 大会员任务（额外经验 + 大积分三日签到）
 
 var STORE_KEY = "bili_cookie";
 var AK_KEY = "bili_access_key";
-var DONE_KEY = "bili_verified_done_day";
 var APPKEY = "27eb53fc9058f8c3";
 var APPSEC = "c2ed53a74eeefe3cf99fbd01d8c9c375";
 var UA_WEB = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -48,78 +47,25 @@ if (typeof ret === "undefined") $done(); else $done(ret);
 }
 function storeRead() { try { return $persistentStore.read(STORE_KEY); } catch (e) {  return null; } }
 function storeWrite(v) { try { return $persistentStore.write(v, STORE_KEY); } catch (e) {  return false; } }
-function biliDayKey() { return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10); }
 function akRead() { try { return $persistentStore.read(AK_KEY); } catch (e) { return null; } }
 function akWrite(v) { try { return $persistentStore.write(v, AK_KEY); } catch (e) { return false; } }
-// 通知仅用于签到。脚本不输出控制台日志，不把接口文案或异常写入通知。
-var runningCheckin = false;
-function taskState(value) {
-  if (value === true || value === 1 || value === '1' || value === 'true') return true;
-  if (value === false || value === 0 || value === '0' || value === 'false') return false;
-  return null;
-}
-function apiOK(response) {
-  return !!response && response.code !== null && typeof response.code !== 'undefined' && String(response.code) === '0';
-}
-function taskMark(value) {
-  var state = taskState(value);
-  return state === null ? '?' : (state ? '✓' : '✗');
-}
-function dailyCoinCount(exp) {
-  // 每 10 点当日投币经验折算 1 枚，最多显示 5 枚。缺失值不能当作 0。
-  if (typeof exp === 'string' && /^\d+$/.test(exp)) exp = Number(exp);
-  if (typeof exp !== 'number' || !isFinite(exp) || exp < 0) return '?';
-  return Math.min(5, Math.floor(exp / 10));
-}
-function rememberReward(S, reward) {
-  if (!S || !reward || typeof reward !== 'object') return;
-  var watch = taskState(reward.watch), share = taskState(reward.share), login = taskState(reward.login);
-  var coins = dailyCoinCount(reward.coins);
-  if (login !== null) S.login = login;
-  if (watch !== null) S.watch = watch;
-  if (share !== null) S.share = share;
-  // 当日经验只会上升，避免较旧的最终回查覆盖已确认的投币成功。
-  if (coins !== '?' && (S.coinCount === null || coins > S.coinCount)) S.coinCount = coins;
-}
-function verifiedWatch(S) {
-  if (S.watch === true && S.historyStatus === true) return true;
-  if (S.watch === false) return false;
-  return null;
-}
-function report(state, reward, partial, lookupFailed) {
-  if (_done || !runningCheckin || !CFG.notify) return;
-  var title = 'B站签到', message = '签到异常';
-  if (state === 'summary') {
-    var r = reward || {};
-    var watch = taskMark(r.watch), share = taskMark(r.share);
-    var coins = dailyCoinCount(r.coins);
-    message = '观看' + watch + '  分享' + share + '  投币' + coins + '/5';
-    var expectedCoins = typeof r.coinExpected === 'number' ? r.coinExpected : null;
-    if (typeof r.coinAccepted === 'number' && r.coinAccepted > 0 &&
-        (coins === '?' || (expectedCoins !== null && coins < expectedCoins)))
-      message += '（本次接口接受' + r.coinAccepted + '次，进度未确认）';
-    if (CFG.coin === 0) title += ' · 投币任务关闭';
-    if (r.todayDone) title += ' · 今日已完成';
-    if (lookupFailed) title += ' · 回查失败';
-    else if (watch === '?' || share === '?' || coins === '?') title += ' · 状态未确认';
-    else if (watch === '✗' || share === '✗' || coins < CFG.coin || taskMark(r.login) === '✗') title += ' · 部分未完成';
-    else if (partial) title += ' · 部分任务未确认';
-  } else if (state === 'not_started') {
-    title += ' · 任务未启动';
-    message = '进度查询失败，签到任务未执行';
-  } else if (state === 'login') message = '未签到，请重新登录';
-  else if (state === 'network') message = '签到状态未确认';
-  try { $notification.post(title, '', message); } catch (ignored) {}
+// 仅输出固定状态，禁止拼接原始数据或异常对象。
+var notices = {
+  login: "需要重新登录", updated: "登录信息已更新", storage: "本地存储异常",
+  network: "暂时无法确认登录状态", error: "执行异常",
+  partial: "部分任务未完成或未确认", ok: "任务已完成"
+};
+function report(state) {
+  if (_done) return;
+  var message = Object.prototype.hasOwnProperty.call(notices, state) ? notices[state] : notices.error;
+  try { console.log("[B站签到] " + message); } catch (ignored) {}
+  try { if (CFG.notify) $notification.post("B站签到", "", message); } catch (ignored) {}
 }
 function cookieVal(cookie, name) {
 var m = String(cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
 return m ? decodeURIComponent(m[1]) : "";
 }
-function boolVal(v, dft) {
-  if (v === undefined || v === "") return dft;
-  var normalized = String(v).toLowerCase();
-  return normalized !== "false" && normalized !== "0" && normalized !== "no";
-}
+function boolVal(v, dft) { if (v === undefined || v === "") return dft; return String(v) !== "false"; }
 
 // ---------- 参数合并：CONFIG 默认值 < 模块 $argument ----------
 function buildCfg() {
@@ -276,7 +222,6 @@ done({});
 
 // ================= 签到模式 =================
 function taskMode() {
-runningCheckin = true;
 
 var cookie = String(CFG.cookie || "").trim() || storeRead() || "";
 if (String(CFG.cookie || "").trim()) storeWrite(String(CFG.cookie).trim());
@@ -292,13 +237,12 @@ var form = {}; for (var fk in headers) form[fk] = headers[fk];
 form["Content-Type"] = "application/x-www-form-urlencoded";
 form["Origin"] = "https://www.bilibili.com"; // 写操作接口查 Origin/Referer，缺了容易 -403 访问权限不足
 
-var S = { partial: false, candidates: [], primary: null, already: 0, coinCount: null, coinAccepted: 0, shareAccepted: 0, login: null, watch: null, share: null, historyStatus: null, r: {}, accessKey: akRead() || "" };
+var S = { partial: false, candidates: [], already: 0, r: {}, accessKey: akRead() || "" };
 
 // 1) nav：确认登录（访问即完成每日登录经验）
 req({ url: "https://api.bilibili.com/x/web-interface/nav", headers: headers }, function (nav) {
-var navLogin = nav && nav.data ? taskState(nav.data.isLogin) : null;
-if (navLogin !== true) {
-report(nav && (Number(nav.code) === -101 || navLogin === false) ? "login" : "network");
+if (!nav || !nav.data || !nav.data.isLogin) {
+report(nav && (nav.code === -101 || (nav.data && nav.data.isLogin === false)) ? "login" : "network");
 return done();
 }
 S.mid = nav.data.mid;
@@ -308,23 +252,10 @@ S.subKey = keyFromUrl(nav.data.wbi_img && nav.data.wbi_img.sub_url);
 
 // 2) 今日经验进度
 req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
-if (!apiOK(reward) || !reward.data) { report("not_started"); return done(); }
+if (!reward || reward.code !== 0 || !reward.data) { report("partial"); return done(); }
 S.r = reward.data;
-rememberReward(S, S.r);
-S.already = S.coinCount === null ? 0 : S.coinCount;
-var today = biliDayKey(), savedDay = "";
-try { savedDay = String($persistentStore.read(DONE_KEY) || ""); } catch (e) {}
-var dailyComplete = S.login === true && S.watch === true && S.share === true &&
-  S.coinCount !== null && S.already >= CFG.coin;
-if (savedDay === today && dailyComplete) {
-  S.historyStatus = true;
-  report("summary", {
-    login: S.login, watch: true, share: true, coins: S.coinCount * 10,
-    coinAccepted: 0, coinExpected: S.coinCount, todayDone: true
-  }, false, false);
-  return done();
-}
-// 当天首次运行仍完成历史核验和未完成任务；成功后才写入今日标记。
+S.already = Math.floor((S.r.coins || 0) / 10);
+if (S.r.watch && S.r.share && S.already >= CFG.coin) return extraTasks(headers, form, S, csrf);
 fetchDynamic(headers, form, S, csrf);
 });
 });
@@ -334,23 +265,17 @@ fetchDynamic(headers, form, S, csrf);
 function fetchDynamic(headers, form, S, csrf) {
 req({ url: "https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/dynamic_new?uid=" + S.mid + "&type_list=8&from=&platform=web", headers: headers }, function (dyn) {
 var cards = (dyn && dyn.data && dyn.data.cards) || [];
-var vids = [], seenVids = {};
+var vids = [];
 for (var i = 0; i < cards.length; i++) {
 try {
 var it = cards[i], card = JSON.parse(it.card || "{}");
-var key = String(it.desc && (it.desc.rid || it.desc.bvid) || "");
-if (it.desc && it.desc.bvid && it.desc.rid && card.cid && key && !seenVids[key]) {
-  seenVids[key] = true;
-  vids.push({ aid: it.desc.rid, bvid: it.desc.bvid, cid: card.cid, short_link: card.short_link_v2 || "" });
-}
+if (it.desc && it.desc.bvid && card.cid) vids.push({ aid: it.desc.rid, bvid: it.desc.bvid, cid: card.cid, short_link: card.short_link_v2 || "" });
 } catch (e) {}
 }
-if (!vids.length) { S.candidates = []; return fetchList(headers, form, S, csrf); }
+if (!vids.length) return fetchList(headers, form, S, csrf);
 S.candidates = vids;
-S.primary = vids[Math.floor(Math.random() * Math.min(10, vids.length))];
-var needCoins = Math.max(0, CFG.coin - S.already);
-if (vids.length < needCoins) return fetchList(headers, form, S, csrf);
-runTasks(headers, form, S, csrf, S.primary, S.primary.cid);
+var video = vids[Math.floor(Math.random() * Math.min(10, vids.length))];
+runTasks(headers, form, S, csrf, video, video.cid);
 });
 }
 
@@ -362,7 +287,7 @@ var signed = (S.imgKey && S.subKey)
 var plain = "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all";
 var use = function (url, isRetry) {
 req({ url: url, headers: headers }, function (rank) {
-if ((!apiOK(rank)) && !isRetry) {
+if ((!rank || rank.code !== 0) && !isRetry) {
 return use(plain, true);
 }
 afterList(rank, headers, form, S, csrf);
@@ -372,73 +297,30 @@ use(signed || plain, signed ? false : true);
 }
 
 function afterList(rank, headers, form, S, csrf) {
-var ranked = (apiOK(rank) && rank.data && rank.data.list) || [];
-var combined = S.candidates ? S.candidates.slice() : [];
-var seen = {};
-for (var i = 0; i < combined.length; i++) seen[String(combined[i].aid || combined[i].bvid || "")] = true;
-for (var j = 0; j < ranked.length; j++) {
-  var key = String(ranked[j].aid || ranked[j].bvid || "");
-  if (key && !seen[key]) { combined.push(ranked[j]); seen[key] = true; }
-}
-S.candidates = combined;
+S.candidates = (rank && rank.data && rank.data.list) || [];
 if (!S.candidates.length) { S.partial = true; return extraTasks(headers, form, S, csrf); }
-var video = S.primary || S.candidates[Math.floor(Math.random() * Math.min(10, S.candidates.length))];
-if (!video || !video.aid || !video.bvid) { S.partial = true; return extraTasks(headers, form, S, csrf); }
+var video = S.candidates[Math.floor(Math.random() * Math.min(10, S.candidates.length))];
 req({ url: "https://api.bilibili.com/x/player/pagelist?bvid=" + video.bvid, headers: headers }, function (pages) {
 var cid = (pages && pages.data && pages.data[0]) ? pages.data[0].cid : video.cid;
-if (!cid) { S.partial = true; return extraTasks(headers, form, S, csrf); }
 runTasks(headers, form, S, csrf, video, cid);
 });
 }
 
-// 历史列表是观看记录的最终依据；接口写入成功本身也不当作确认。
-function reportAndVerifyHistory(headers, form, S, csrf, video, cid, next) {
-var reportAt = Math.floor(Date.now() / 1000);
-req({ url: "https://api.bilibili.com/x/v2/history/report", method: "POST", headers: form,
-  body: "aid=" + video.aid + "&cid=" + cid + "&progress=30&csrf=" + csrf },
-function (posted) {
-  req({ url: "https://api.bilibili.com/x/web-interface/history/cursor?max=0&view_at=0&business=archive", headers: headers }, function (history) {
-    var list = apiOK(history) && history.data && history.data.list;
-    if (!list || typeof list.length !== "number") {
-      S.historyStatus = null;
-      S.partial = true;
-      return next();
-    }
-    var aid = String(video.aid || ""), bvid = String(video.bvid || "");
-    S.historyStatus = false;
-    for (var i = 0; i < list.length; i++) {
-      var row = list[i] || {}, item = row.history || {};
-      var sameVideo = (aid && String(item.oid || row.aid || "") === aid) || (bvid && String(item.bvid || row.bvid || "") === bvid);
-      var viewAt = Number(row.view_at || item.view_at || 0);
-      if (sameVideo && viewAt >= reportAt - 300) { S.historyStatus = true; break; }
-    }
-    if (!S.historyStatus) S.partial = true;
-    next();
-  });
-});
-}
-
-// 4) 观看记录 -> 分享 -> 投币
+// 4) 观看 -> 分享 -> 投币
 function runTasks(headers, form, S, csrf, video, cid) {
 var doWatch = function (next) {
-  var writeAndCheckHistory = function () { reportAndVerifyHistory(headers, form, S, csrf, video, cid, next); };
-  if (S.watch === true) return writeAndCheckHistory();
-  var startTs = Math.floor(Date.now() / 1000) - 30;
-  req({ url: "https://api.bilibili.com/x/click-interface/web/heartbeat", method: "POST", headers: form,
-    body: "aid=" + video.aid + "&bvid=" + video.bvid + "&cid=" + cid + "&mid=" + S.mid + "&csrf=" + csrf +
-    "&played_time=30&realtime=30&start_ts=" + startTs + "&type=3&dt=2&play_type=1" },
-  function (w) {
-    if (apiOK(w)) S.watch = null;
-    else S.partial = true;
-    writeAndCheckHistory();
-  });
+if (S.r.watch) return next();
+req({ url: "https://api.bilibili.com/x/click-interface/web/heartbeat", method: "POST", headers: form,
+body: "aid=" + video.aid + "&bvid=" + video.bvid + "&cid=" + cid + "&mid=" + S.mid + "&csrf=" + csrf +
+"&played_time=30&realtime=30&start_ts=" + Math.floor(Date.now() / 1000) + "&type=3&dt=2&play_type=1" },
+function (w) { next(); });
 };
 doWatch(function () { doShare(headers, form, S, csrf, video, cid, function () { coinLoop(0, CFG.coin - S.already, headers, form, S, csrf); }); });
 }
 
 // 5) 分享：App 签名 /x/share/finish 优先（参考脚本的活接口），失败回退 web 链
 function doShare(headers, form, S, csrf, video, cid, next) {
-if (S.share === true) return next();
+if (S.r.share) return next();
 var webChain = function () { shareWebChain(form, S, csrf, video, next); };
 if (!S.accessKey) {  return webChain(); }
 var link = encodeURIComponent(String(video.short_link || ("https://www.bilibili.com/video/" + video.bvid + "/")).replace(/\\\//g, "/"));
@@ -455,8 +337,7 @@ req({ url: "https://api.bilibili.com/x/share/finish", method: "POST",
 headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA_WEB },
 body: appSignBody(params) },
 function (s) {
-if (apiOK(s)) { S.share = null; S.shareAccepted++; return next(); }
-if (!s) { S.share = null; S.partial = true; return next(); }
+if (s && s.code === 0) { return next(); }
 webChain();
 });
 }
@@ -471,14 +352,13 @@ var methods = [
 { name: "share/add(bvid)", url: "https://api.bilibili.com/x/web-interface/share/add", body: function (v) { return "bvid=" + v.bvid + "&csrf=" + csrf; } }
 ];
 var tryShare = function (vi, mi) {
-if (vi >= order.length) { S.partial = true; return next(); }
+if (vi >= order.length) return next();
 if (mi >= methods.length) return tryShare(vi + 1, 0);
 var v = order[vi], m = methods[mi];
 var shareForm = {}; for (var sk in form) shareForm[sk] = form[sk];
 shareForm["Referer"] = "https://www.bilibili.com/video/" + v.bvid + "/";
 req({ url: m.url, method: "POST", headers: shareForm, body: m.body(v) }, function (s) {
-if (apiOK(s)) { S.share = null; S.shareAccepted++; return next(); }
-if (!s) { S.share = null; S.partial = true; return next(); }
+if (s && s.code === 0) { return next(); }
 tryShare(vi, mi + 1);
 });
 };
@@ -488,18 +368,13 @@ tryShare(0, 0);
 // 6) 投币
 function coinLoop(idx, need, headers, form, S, csrf) {
 if (CFG.coin === 0) return extraTasks(headers, form, S, csrf);
-if (need <= 0) return extraTasks(headers, form, S, csrf);
-if (idx >= S.candidates.length || idx >= 20) { S.partial = true; return extraTasks(headers, form, S, csrf); }
+if (need <= 0 || idx >= S.candidates.length) return extraTasks(headers, form, S, csrf);
 var v = S.candidates[idx];
 req({ url: "https://api.bilibili.com/x/web-interface/coin/add", method: "POST", headers: form,
 body: "aid=" + v.aid + "&multiply=1&select_like=1&cross_domain=true&csrf=" + csrf },
 function (c) {
-if (apiOK(c)) {
-  S.coinAccepted++;
-  return coinLoop(idx + 1, need - 1, headers, form, S, csrf);
-}
-S.partial = true;
-if (!c || Number(c.code) === -104 || Number(c.code) === -111) return extraTasks(headers, form, S, csrf);
+if (c && c.code === 0) need--;
+if (c && (c.code === -104 || c.code === -111)) return extraTasks(headers, form, S, csrf); // -104 今日上限 / -111 csrf失效
 coinLoop(idx + 1, need, headers, form, S, csrf);
 });
 }
@@ -522,7 +397,7 @@ steps[i](function () { run(i + 1); });
 // 直播签到（参考脚本中标注已下线：接口若返回失败只记录，不影响其他任务）
 function liveSign(headers, S, next) {
 req({ url: "https://api.live.bilibili.com/xlive/web-ucenter/v1/sign/DoSign", headers: headers }, function (r) {
-if (!apiOK(r) && !(r && Number(r.code) === 1011040)) S.partial = true;
+if (!r || (r.code !== 0 && r.code !== 1011040)) S.partial = true;
 next();
 });
 }
@@ -533,7 +408,7 @@ req({ url: "https://api.live.bilibili.com/xlive/revenue/v1/wallet/silver2coin", 
 headers: { Cookie: headers.Cookie, "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA_WEB },
 body: "csrf=" + csrf + "&csrf_token=" + csrf },
 function (r) {
-if (!apiOK(r) && !(r && Number(r.code) === 403)) S.partial = true;
+if (!r || (r.code !== 0 && r.code !== 403)) S.partial = true;
 next();
 });
 }
@@ -546,9 +421,7 @@ var statUrl = "https://api.bilibili.com/x/vip/web/vip_center/v2?csrf=" + csrf + 
 req({ url: statUrl, headers: headers }, function (r) {
 var exp = r && r.data && r.data.experience;
 if (!exp || exp.state == null) { S.partial = true; return next(); }
-var expClaimed = taskState(exp.state);
-if (expClaimed === null) { S.partial = true; return next(); }
-if (expClaimed) return next();
+if (exp.state !== 0) return next();
 var params = {
 csrf: csrf, ts: String(Math.floor(Date.now() / 1000)),
 buvid: cookieVal(headers.Cookie, "Buvid") || cookieVal(headers.Cookie, "buvid3") || "",
@@ -558,7 +431,7 @@ req({ url: "https://api.bilibili.com/x/vip/experience/add", method: "POST",
 headers: { "Content-Type": "application/x-www-form-urlencoded", "app-key": "iphone", "User-Agent": UA_WEB },
 body: appSignBody(params) },
 function (a) {
-if (!apiOK(a)) S.partial = true;
+if (!a || a.code !== 0) S.partial = true;
 next();
 });
 });
@@ -571,16 +444,15 @@ var statUrl = "https://api.bilibili.com/x/vip/vip_center/sign_in/three_days_sign
 "&statistics=%7B%22appId%22%3A1%2C%22version%22%3A%228.44.0%22%2C%22abtest%22%3A%22%22%2C%22platform%22%3A1%7D";
 req({ url: statUrl, headers: headers }, function (r) {
 var signed = r && r.data && r.data.three_day_sign && r.data.three_day_sign.signed;
-var signedState = taskState(signed);
-if (signedState === null) { S.partial = true; return next(); }
-if (signedState) return next();
+if (signed == null) { S.partial = true; return next(); }
+if (signed) return next();
 var signForm = {}; for (var k in headers) signForm[k] = headers[k];
 signForm["Referer"] = "https://big.bilibili.com/mobile/bigPoint/task";
 signForm["Content-Type"] = "application/x-www-form-urlencoded";
 req({ url: "https://api.bilibili.com/pgc/activity/score/task/sign2?csrf=" + csrf, method: "POST", headers: signForm,
 body: "device=phone&ts=" + Math.floor(Date.now() / 1000) },
 function (a) {
-if (!apiOK(a)) S.partial = true;
+if (!a || a.code !== 0) S.partial = true;
 next();
 });
 });
@@ -589,23 +461,9 @@ next();
 // 8) 汇总：重新查经验进度后发完成通知
 function finish(headers, S) {
 req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
-var r = apiOK(reward) && reward.data;
-if (r) rememberReward(S, r);
-var primaryComplete = S.login === true && S.watch === true && S.share === true &&
-  S.historyStatus === true && S.coinCount !== null && S.coinCount >= CFG.coin;
-if (primaryComplete) {
-  try { $persistentStore.write(biliDayKey(), DONE_KEY); } catch (e) {}
-}
-var summary = {
-  watch: verifiedWatch(S),
-  share: S.share,
-  coins: S.coinCount === null ? null : S.coinCount * 10,
-  coinAccepted: S.coinAccepted,
-  coinExpected: Math.min(5, S.already + S.coinAccepted),
-  login: S.login,
-  todayDone: primaryComplete
-};
-report("summary", summary, S.partial, !r);
+var r = reward && reward.code === 0 && reward.data;
+var complete = r && r.login && r.watch && r.share && (CFG.coin === 0 || Number(r.coins) >= CFG.coin * 10);
+report(complete && !S.partial ? "ok" : "partial");
 done();
 });
 }
