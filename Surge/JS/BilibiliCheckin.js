@@ -3,6 +3,8 @@
  * Credentials stay in Surge persistent storage. Never log headers or responses.
  * Standalone source; no eval, external dependencies, remote code or device spoofing.
  */
+
+
 (function () {
   'use strict';
   const KEY = { auth: 'bili_daily_v1_auth', state: 'bili_daily_v1_state', lock: 'bili_daily_v1_lock' };
@@ -11,8 +13,8 @@
   const START = Date.now();
   const DEADLINE = START + 70000;
   let ended = false, lockToken = '', credentials = null, state = null;
-  let issues = [], blocked = false, actionsStarted = false;
-  const report = { login: false, dailyLogin: null, watch: 'unknown', share: 'unknown', history: null };
+  let issues = [], blocked = false, actionsStarted = false, coinGoal = 0;
+  const report = { login: false, dailyLogin: null, watch: 'unknown', share: 'unknown', history: null, coin: 'unknown', coinCount: null };
 
   function read(key) { try { return $persistentStore.read(key) || ''; } catch (_) { return ''; } }
   function load(key) { try { return JSON.parse(read(key)) || null; } catch (_) { return null; } }
@@ -33,7 +35,7 @@
   }
   function flag(value) { return value === true || value === 1 || value === '1' ? true : value === false || value === 0 || value === '0' ? false : null; }
   function safeError(e) {
-    const map = { NETWORK: '网络异常', TIMEOUT: '请求超时', JSON: '返回格式异常', STRUCTURE: '返回字段变化', BUDGET: '运行时间不足', STORAGE: '本地保存失败', AUTH: '登录失效', ACCOUNT: '账号不一致', CHANGED: 'Cookie已更新，本轮停止', RISK: '访问受限，本轮停止', LOCK: '运行锁已变更，本轮停止', DAY: '已跨北京时间日期，请重新执行', INTERNAL: '脚本异常' };
+    const map = { NETWORK: '网络异常', TIMEOUT: '请求超时', JSON: '返回格式异常', STRUCTURE: '返回字段变化', BUDGET: '运行时间不足', STORAGE: '本地保存失败', AUTH: '登录失效', ACCOUNT: '账号不一致', CHANGED: 'Cookie已更新，本轮停止', RISK: '访问受限，本轮停止', LOCK: '运行锁已变更，本轮停止', DAY: '已跨北京时间日期，请重新执行', BUVID: 'Cookie缺少buvid3', INTERNAL: '脚本异常' };
     if (e && e.kind === 'HTTP') return 'HTTP ' + e.code;
     if (e && e.kind === 'API') return '接口码 ' + e.code;
     return map[e && e.kind] || '脚本异常';
@@ -77,7 +79,7 @@
     if (found.invalid || !found.SESSDATA || !/^[\x21-\x7E]{8,4096}$/.test(found.SESSDATA) || /[;"\\]/.test(found.SESSDATA)) return null;
     if (!/^[a-fA-F0-9]{32}$/.test(found.bili_jct || '') || !/^\d{1,20}$/.test(found.DedeUserID || '')) return null;
     if (found.buvid3 && (!/^[\x21-\x7E]{8,512}$/.test(found.buvid3) || /[;"\\]/.test(found.buvid3))) return null;
-    return { cookie: 'SESSDATA=' + found.SESSDATA + '; bili_jct=' + found.bili_jct + '; DedeUserID=' + found.DedeUserID + (found.buvid3 ? '; buvid3=' + found.buvid3 : ''), csrf: found.bili_jct, uid: found.DedeUserID };
+    return { cookie: 'SESSDATA=' + found.SESSDATA + '; bili_jct=' + found.bili_jct + '; DedeUserID=' + found.DedeUserID + (found.buvid3 ? '; buvid3=' + found.buvid3 : ''), csrf: found.bili_jct, uid: found.DedeUserID, buvid3: found.buvid3 || '' };
   }
   function capture() {
     const argument = typeof $argument === 'string' ? $argument : '';
@@ -127,7 +129,7 @@
         if (!json || typeof json !== 'object' || number(json.code) === null) { settle(error('STRUCTURE')); return; }
         const code = number(json.code);
         if (code === -101 || code === -102 || code === -111) { blocked = true; settle(error('AUTH')); return; }
-        if (code === -352 || code === -403 || code === -412 || code === -509 || code === -799 || code === 403 || code === 412 || code === 429) blocked = true;
+        if (code === -352 || code === -403 || code === -412 || code === -509 || code === -799 || code === 34004 || code === 403 || code === 412 || code === 429) blocked = true;
         settle(null, { code, data: json.data });
       };
       try {
@@ -154,6 +156,81 @@
   }
   async function reward() { return rewardData(await request('GET', MAIN + '/x/member/web/exp/reward', null, true)); }
   function pause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+  function configuredCoinGoal() {
+    const arg = typeof $argument === 'string' ? $argument : '';
+    const m = arg.match(/(?:^|&)CoinCount=([^&]*)/);
+    if (!m) return 0;
+    if (!/^\d+$/.test(m[1])) return null;
+    const n = Number(m[1]);
+    return Number.isInteger(n) && n >= 0 && n <= 5 ? n : null;
+  }
+  async function dailyCoinCount() {
+    const exp = number(await request('GET', MAIN + '/x/web-interface/coin/today/exp', null, true));
+    if (exp === null || exp < 0 || exp > 50 || exp % 10 !== 0) throw error('STRUCTURE');
+    return exp / 10;
+  }
+  function saveCoinCount(count) {
+    const base = number(state.coinBase);
+    let pending = number(state.coinPending);
+    if (pending === null || pending < 0) pending = 0;
+    if (base !== null) pending = Math.max(0, pending - Math.max(0, count - base));
+    state.coinBase = count;
+    state.coinPending = count >= coinGoal ? 0 : pending;
+    report.coinCount = count;
+    if (!persist()) throw error('DAY');
+    return state.coinPending;
+  }
+  async function coinTask() {
+    if (coinGoal === 0) { report.coin = 'done'; report.coinCount = 0; return; }
+    if (!credentials.buvid3) { report.coin = 'skip'; note('投币未执行', error('BUVID')); return; }
+    let current;
+    try { current = await dailyCoinCount(); saveCoinCount(current); }
+    catch (e) { report.coin = 'unknown'; note('投币查询失败', e); return; }
+    if (current >= coinGoal) { report.coin = 'done'; return; }
+    if (current + state.coinPending >= coinGoal) { report.coin = 'pending'; return; }
+    let data;
+    try { data = await request('GET', MAIN + '/x/web-interface/popular?pn=1&ps=20', null, true); }
+    catch (e) { report.coin = 'todo'; note('投币视频查询失败', e); return; }
+    const seen = {};
+    const candidates = data && Array.isArray(data.list) ? data.list.filter(v => {
+      const aid = number(v && v.aid), mid = number(v && v.owner && v.owner.mid);
+      if (!(aid > 0 && mid > 0 && String(mid) !== credentials.uid && v.rights && number(v.rights.pay) === 0) || seen[aid]) return false;
+      seen[aid] = true; return true;
+    }).slice(0, 10) : [];
+    if (!candidates.length) { report.coin = 'todo'; note('投币未执行', error('STRUCTURE')); return; }
+    let lastError = null;
+    for (const item of candidates) {
+      if (current + state.coinPending >= coinGoal || current >= 5 || blocked) break;
+      try { allowed(); } catch (e) { lastError = e; break; }
+      state.coinPending += 1;
+      if (!persist()) throw error('DAY');
+      try {
+        await request('POST', MAIN + '/x/web-interface/coin/add', {
+          aid: number(item.aid), multiply: 1, select_like: 0, csrf: credentials.csrf
+        }, false);
+      } catch (e) {
+        if (e.kind === 'API') {
+          state.coinPending = Math.max(0, state.coinPending - 1);
+          if (!persist()) throw error('DAY');
+          if ([10003, 34002, 34005].indexOf(e.code) >= 0) { lastError = e; await pause(1200); continue; }
+        }
+        lastError = e; break;
+      }
+      await pause(1200);
+      try {
+        const before = current;
+        const updated = await dailyCoinCount();
+        const pending = saveCoinCount(updated);
+        current = updated;
+        if (updated >= coinGoal) { report.coin = 'done'; return; }
+        if (pending > 0) { report.coin = 'pending'; return; }
+        if (updated <= before) { report.coin = 'pending'; return; }
+      } catch (e) { report.coin = 'pending'; note('投币回查失败', e); return; }
+    }
+    report.coinCount = current;
+    report.coin = current >= coinGoal ? 'done' : state.coinPending > 0 ? 'pending' : 'todo';
+    if (report.coin === 'todo' && lastError) note('投币未完成', lastError);
+  }
   async function video() {
     const data = await request('GET', MAIN + '/x/web-interface/popular?pn=1&ps=5', null, true);
     const items = data && Array.isArray(data.list) && data.list.filter(v => v && number(v.aid) > 0 && v.rights && number(v.rights.pay) === 0).slice(0, 2);
@@ -274,9 +351,10 @@
   function render() {
     const label = value => ({ done: '✓', todo: '未完成', pending: '待确认', skip: '未执行', unknown: '未知' }[value] || '未知');
     const crossedDay = state && day() !== state.day;
-    const complete = !crossedDay && report.login && report.dailyLogin === true && report.watch === 'done' && report.share === 'done';
+    const coinText = coinGoal === 0 ? '' : report.coin === 'done' ? '   投币 ' + coinGoal + '/' + coinGoal : report.coin === 'pending' ? '   投币 待确认' : report.coin === 'skip' ? '   投币 未执行' : report.coin === 'unknown' ? '   投币 未知' : '   投币 ' + (report.coinCount === null ? 0 : Math.min(report.coinCount, coinGoal)) + '/' + coinGoal;
+    const complete = !crossedDay && report.login && report.dailyLogin === true && report.watch === 'done' && report.share === 'done' && (coinGoal === 0 || report.coin === 'done');
     const login = report.dailyLogin === true ? '✓' : report.dailyLogin === false ? '未完成' : '未知';
-    const results = '登录 ' + login + '   观看 ' + label(report.watch) + '   分享 ' + label(report.share);
+    const results = '登录 ' + login + '   观看 ' + label(report.watch) + '   分享 ' + label(report.share) + coinText;
     if (crossedDay) return { complete: false, subtitle: actionsStarted ? '执行中断' : '未执行', body: '已跨日，请重新执行。' };
     const subtitle = complete ? actionsStarted ? '执行完成' : '今日已完成' : !actionsStarted ? '未执行' : blocked ? '执行中断' : '已执行 · 未全部完成';
     const lines = [];
@@ -287,10 +365,12 @@
   }
   async function run() {
     const auth = currentAuth(), parsed = auth && parseCookie(auth.cookie);
+    coinGoal = configuredCoinGoal();
+    if (coinGoal === null) { notify('未执行', 'CoinCount需为0到5的整数。'); return; }
     if (!auth || !auth.rev || !parsed) {
       notify('未执行', '请先获取 Cookie。'); return;
     }
-    credentials = { cookie: parsed.cookie, csrf: parsed.csrf, uid: parsed.uid, rev: auth.rev };
+    credentials = { cookie: parsed.cookie, csrf: parsed.csrf, uid: parsed.uid, buvid3: parsed.buvid3, rev: auth.rev };
     const held = load(KEY.lock);
     if (held && typeof held.expires === 'number' && held.expires > Date.now() && held.expires < Date.now() + 120000) {
       notify('未执行', '已有任务运行中。'); return;
@@ -300,12 +380,16 @@
     const locked = load(KEY.lock);
     if (!locked || locked.token !== lockToken) { notify('未执行', '已有任务运行中。'); return; }
     const previous = load(KEY.state);
-    state = previous && previous.v === 1 && previous.day === day() && previous.rev === auth.rev ? previous : { v: 1, day: day(), rev: auth.rev, watchNeedsHistory: false, done: false };
+    state = previous && previous.v === 1 && previous.day === day() && previous.rev === auth.rev ? previous : { v: 1, day: day(), rev: auth.rev, watchNeedsHistory: false, done: false, coinBase: null, coinPending: 0 };
+    if (!Number.isInteger(state.coinPending) || state.coinPending < 0) state.coinPending = 0;
+    if (number(state.coinBase) === null) state.coinBase = null;
     const nav = await request('GET', MAIN + '/x/web-interface/nav', null, true);
     if (!nav || nav.isLogin !== true) throw error('AUTH');
     if (String(nav.mid) !== credentials.uid) throw error('ACCOUNT');
     report.login = true;
     await mainTasks();
+    if (report.dailyLogin !== null && !blocked) await coinTask();
+    else if (coinGoal === 0) report.coin = 'done';
     const output = render();
     state.done = output.complete && day() === state.day;
     if (stillCurrent()) {
