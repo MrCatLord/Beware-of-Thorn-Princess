@@ -5,8 +5,8 @@
 
 
 [Script]
-BilibiliDaily-Capture = type=http-request, pattern=^https:\/\/(?:app|api)\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, argument="Capture={{{Capture}}}", requires-body=false, timeout=5
-BilibiliDaily-Checkin = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, argument="CoinCount={{{CoinCount}}}", timeout=90, wake-system=true
+BilibiliDaily-Capture = type=http-request, pattern=^https:\/\/(?:app|api)\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliCheckin.js, argument="Capture={{{Capture}}}", requires-body=false, timeout=5
+BilibiliDaily-Checkin = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliCheckin.js, argument="CoinCount={{{CoinCount}}}", timeout=90, wake-system=true
 
 [MITM]
 hostname = %APPEND% app.bilibili.com, api.bilibili.com
