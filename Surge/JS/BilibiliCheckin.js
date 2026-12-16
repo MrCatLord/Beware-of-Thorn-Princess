@@ -1,11 +1,11 @@
-/* Bilibili Daily for Surge
+/* Bilibili Daily for Surge · v1.0.1
  * Single account. No coins, purchases, favourites, follows or external telemetry.
  * Credentials stay in Surge persistent storage. Never log headers or responses.
  * Standalone source; no eval, external dependencies, remote code or device spoofing.
  */
 (function () {
   'use strict';
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.3';
   const KEY = { auth: 'bili_daily_v1_auth', state: 'bili_daily_v1_state', lock: 'bili_daily_v1_lock' };
   const MAIN = 'https://api.bilibili.com';
   const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
@@ -84,7 +84,7 @@
   function capture() {
     const argument = typeof $argument === 'string' ? $argument : '';
     if (!/(?:^|&)Capture=(?:true|1)(?:&|$)/i.test(argument)) return;
-    if (!$request || !/^https:\/\/api\.bilibili\.com\/x\/web-interface\/nav(?:\?|$)/i.test($request.url || '')) return;
+    if (!$request || !(/^(?:https:\/\/api\.bilibili\.com\/x\/web-interface\/nav|https:\/\/app\.bilibili\.com\/x\/v2\/account\/myinfo)(?:\?|$)/i.test($request.url || ''))) return;
     const headers = $request.headers || {};
     const cookieHeader = Object.keys(headers).filter(k => k.toLowerCase() === 'cookie')[0];
     const parsed = parseCookie(cookieHeader ? headers[cookieHeader] : '');
