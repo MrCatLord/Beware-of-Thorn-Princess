@@ -1,6 +1,5 @@
 #!name=B站每日签到
 #!desc=每日任务登录、观看与分享。
-#!name=B站每日签到
 #!arguments=Capture:false,CronTime:10 9 * * *,CoinCount:0
 #!arguments-desc=Capture：Cookie 获取开关，首次设为 true，保存后关闭为 false。CronTime：每日签到时间，默认 10 9 * * *，即每天 09:10。
 
