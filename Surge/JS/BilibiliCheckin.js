@@ -5,7 +5,6 @@
  */
 (function () {
   'use strict';
-  const VERSION = '1.0.3';
   const KEY = { auth: 'bili_daily_v1_auth', state: 'bili_daily_v1_state', lock: 'bili_daily_v1_lock' };
   const MAIN = 'https://api.bilibili.com';
   const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
@@ -24,10 +23,9 @@
   function day() { return new Date(Date.now() + 28800000).toISOString().slice(0, 10); }
   function token() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); }
   function notify(subtitle, body) {
-    try { $notification.post('哔哩哔哩 · 每日签到', subtitle, body, { url: 'https://www.bilibili.com/' }); } catch (_) {}
+    try { $notification.post('B站每日签到', subtitle, body, { url: 'https://www.bilibili.com/' }); } catch (_) {}
   }
   function finish() { if (!ended) { ended = true; try { $done({}); } catch (_) {} } }
-  function log(message) { try { console.log('[B站日常 v' + VERSION + '] ' + message); } catch (_) {} }
   function error(kind, code) { const e = new Error(kind); e.kind = kind; e.code = code; return e; }
   function number(value) {
     if (typeof value !== 'number' && !(typeof value === 'string' && /^-?\d+$/.test(value))) return null;
@@ -84,19 +82,17 @@
   function capture() {
     const argument = typeof $argument === 'string' ? $argument : '';
     if (!/(?:^|&)Capture=(?:true|1)(?:&|$)/i.test(argument)) return;
-    if (!$request || !(/^(?:https:\/\/api\.bilibili\.com\/x\/web-interface\/nav|https:\/\/app\.bilibili\.com\/x\/v2\/account\/myinfo)(?:\?|$)/i.test($request.url || ''))) return;
+    if (!$request || !/^https:\/\/(?:app|api)\.bilibili\.com\//i.test($request.url || '')) return;
     const headers = $request.headers || {};
     const cookieHeader = Object.keys(headers).filter(k => k.toLowerCase() === 'cookie')[0];
     const parsed = parseCookie(cookieHeader ? headers[cookieHeader] : '');
-    if (!parsed) return; // Missing/partial cookies never replace existing credentials or spam notifications.
+    if (!parsed) return;
     const old = currentAuth();
     if (old && old.cookie === parsed.cookie) return;
     const auth = { v: 1, cookie: parsed.cookie, rev: token() };
     if (!save(KEY.auth, auth)) { notify('Cookie 保存失败', '请重试。'); return; }
-    // Revision mismatch makes old state unusable even if clearing it fails.
     save(KEY.state, null);
     notify('Cookie 获取成功', '请关闭 Capture。');
-    log('Cookie 已更新（未输出凭据）');
   }
   function oneRequest(method, url, values) {
     return new Promise((resolve, reject) => {
@@ -211,7 +207,6 @@
     if (blocked || (!needWatch && !needShare)) return;
     let watchError = null, shareError = null, historySubmitted = false, shareSubmitted = false;
     if (needWatch) {
-      // Save only a boolean, never the video ID or history list. Prevent false green after an uncertain run.
       state.watchNeedsHistory = true;
       if (!persist()) throw error('DAY');
       try {
@@ -247,7 +242,6 @@
     }
     if (Date.now() < DEADLINE - 14000) await pause(1500);
     let finalReward = null, queryError = null, historyError = null;
-    // At most two verification rounds. Never replay a POST because a response was lost.
     for (let round = 0; round < 2; round++) {
       try { finalReward = await reward(); queryError = null; }
       catch (e) { finalReward = null; queryError = e; }
@@ -319,7 +313,6 @@
     } else throw error('CHANGED');
     const finalOutput = render();
     notify(finalOutput.subtitle, finalOutput.body);
-    log(finalOutput.complete ? '当日任务已核验' : '本轮存在未完成或待确认项');
   }
   (async () => {
     try {
@@ -331,7 +324,6 @@
       const detail = authError ? reason + '，请重新获取 Cookie。' : reason;
       const results = actionsStarted ? render().body.split('\n')[0] + '\n' : '';
       notify(actionsStarted ? '执行中断' : '未执行', results + detail);
-      log('运行结束：' + reason);
     } finally {
       if (lockToken) { const held = load(KEY.lock); if (held && held.token === lockToken) save(KEY.lock, null); }
       finish();
