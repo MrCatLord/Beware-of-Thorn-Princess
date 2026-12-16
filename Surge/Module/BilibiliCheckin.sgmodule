@@ -3,9 +3,10 @@
 #!arguments=Capture:Cookie获取,CronTime:0 9 * * *,CoinCount:0
 #!arguments-desc=Capture: 抓取开关，填 # 屏蔽抓取脚本，留空启用抓取\nCronTime: 定时签到时间，默认每天 09:00\nCoinCount: 每日投币数量 0-5，0 为不投币
 
+
 [Script]
-{{{Capture}}}B站抓Cookie = type=http-request, pattern=https?:\/\/.*\.bilibili\.com\/, script-path=bilibili.js, timeout=10, argument=CaptureCookie=true&CoinCount={{{CoinCount}}}
-B站每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=bilibili.js, timeout=60, wake-system=1, argument=CoinCount={{{CoinCount}}}
+{{{Capture}}}B站抓Cookie = type=http-request, pattern=https?:\/\/.*\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, timeout=10, argument=CaptureCookie=true&CoinCount={{{CoinCount}}}
+B站每日签到 = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/refs/heads/main/Surge/JS/BilibiliCheckin.js, timeout=60, wake-system=1, argument=CoinCount={{{CoinCount}}}
 
 [MITM]
 hostname = %APPEND% *.bilibili.com
