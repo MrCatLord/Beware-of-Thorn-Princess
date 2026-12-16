@@ -1,24 +1,14 @@
 #!name=B站每日签到
 #!desc=每日任务登录、观看与分享。
 #!arguments=Capture:false,CronTime:10 9 * * *
-#!arguments-desc=Capture：Cookie 获取开关，首次设为 true，保存后关闭为 false。CronTime：每日签到时间，默认 10 9 * * *，即每天 09:10，按设备时区运行。
+#!arguments-desc=Capture：Cookie 获取开关，首次设为 true，保存后关闭为 false。CronTime：每日签到时间，默认 10 9 * * *，即每天 09:10。
+
 
 [Script]
 BilibiliDaily-Capture = type=http-request, pattern=^https:\/\/(?:app|api)\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, argument="Capture={{{Capture}}}", requires-body=false, timeout=5
-BilibiliDaily-Checkin = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, timeout=90, wake-system=true
+BilibiliDaily-Checkin = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, argument="CoinCount={{{CoinCount}}}", timeout=90, wake-system=true
 
 [MITM]
 hostname = %APPEND% app.bilibili.com, api.bilibili.com
-auto-quic-block = true
-
-
-
-
-
-[Script]
-BilibiliDaily-Capture = type=http-request, pattern=^https:\/\/(?:app|api)\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliCheckin.js, argument="Capture={{{Capture}}}", requires-body=false, timeout=5
-BilibiliDaily-Checkin = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliCheckin.js, timeout=90, wake-system=true
-
-[MITM]
-hostname = %APPEND% app.bilibili.com, api.bilibili.com
+auto-quic-block = trueD% app.bilibili.com, api.bilibili.com
 auto-quic-block = true
