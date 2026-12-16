@@ -1,11 +1,11 @@
 #!name=B站每日签到
 #!desc=每日任务登录、观看与分享。
-#!arguments=Capture,CronTime:10 9 * * *,CoinCount:0
+#!arguments=Capture:Cookie获取,CronTime:10 9 * * *,CoinCount:0
 
 [Script]
 {{{Capture}}}BilibiliDaily-Capture = type=http-request, pattern=^https:\/\/(?:app|api)\.bilibili\.com\/, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, requires-body=false, timeout=5
-BilibiliDaily-Checkin = type=generic, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliCheckin.js, argument="CoinCount={{{CoinCount}}}", timeout=90
-BilibiliDaily-Cron = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliCheckin.js, argument="CoinCount={{{CoinCount}}}", timeout=90, wake-system=true
+BilibiliDaily-Checkin = type=generic, script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, argument="CoinCount={{{CoinCount}}}", timeout=90
+BilibiliDaily-Cron = type=cron, cronexp="{{{CronTime}}}", script-path=https://raw.githubusercontent.com/MrCatLord/Beware-of-Thorn-Princess/main/Surge/JS/BilibiliDaily.js, argument="CoinCount={{{CoinCount}}}", timeout=90, wake-system=true
 
 [MITM]
 hostname = %APPEND% app.bilibili.com, api.bilibili.com
