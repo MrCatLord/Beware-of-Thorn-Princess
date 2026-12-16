@@ -1,407 +1,491 @@
-(function () {
-  'use strict';
-  const KEY = { auth: 'bili_daily_v1_auth', state: 'bili_daily_v1_state', lock: 'bili_daily_v1_lock' };
-  const MAIN = 'https://api.bilibili.com';
-  const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
-  const START = Date.now();
-  const DEADLINE = START + 70000;
-  let ended = false, lockToken = '', credentials = null, state = null;
-  let issues = [], blocked = false, actionsStarted = false, coinGoal = 0;
-  const report = { login: false, dailyLogin: null, watch: 'unknown', share: 'unknown', history: null, coin: 'unknown', coinCount: null };
+/**
+* B站每日签到
+*/
 
-  function read(key) { try { return $persistentStore.read(key) || ''; } catch (_) { return ''; } }
-  function load(key) { try { return JSON.parse(read(key)) || null; } catch (_) { return null; } }
-  function save(key, value) {
-    try { return $persistentStore.write(value === null ? '' : JSON.stringify(value), key) === true; }
-    catch (_) { return false; }
-  }
-  function day() { return new Date(Date.now() + 28800000).toISOString().slice(0, 10); }
-  function token() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); }
-  function notify(subtitle, body) {
-    try { $notification.post('B站每日签到', subtitle, body, { url: 'https://www.bilibili.com/' }); } catch (_) {}
-  }
-  function finish() { if (!ended) { ended = true; try { $done({}); } catch (_) {} } }
-  function error(kind, code) { const e = new Error(kind); e.kind = kind; e.code = code; return e; }
-  function number(value) {
-    if (typeof value !== 'number' && !(typeof value === 'string' && /^-?\d+$/.test(value))) return null;
-    const n = Number(value); return Number.isSafeInteger(n) ? n : null;
-  }
-  function flag(value) { return value === true || value === 1 || value === '1' ? true : value === false || value === 0 || value === '0' ? false : null; }
-  function safeError(e) {
-    const map = { NETWORK: '网络异常', TIMEOUT: '请求超时', JSON: '返回格式异常', STRUCTURE: '返回字段变化', BUDGET: '运行时间不足', STORAGE: '本地保存失败', AUTH: '登录失效', ACCOUNT: '账号不一致', CHANGED: 'Cookie已更新，本轮停止', RISK: '访问受限，本轮停止', LOCK: '运行锁已变更，本轮停止', DAY: '已跨北京时间日期，请重新执行', BUVID: 'Cookie缺少buvid3', INTERNAL: '脚本异常' };
-    if (e && e.kind === 'HTTP') return 'HTTP ' + e.code;
-    if (e && e.kind === 'API') return '接口码 ' + e.code;
-    return map[e && e.kind] || '脚本异常';
-  }
-  function note(stage, e) {
-    const text = stage + '：' + safeError(e);
-    if (issues.indexOf(text) < 0 && issues.length < 3) issues.push(text);
-  }
-  function currentAuth() { const a = load(KEY.auth); return a && a.v === 1 ? a : null; }
-  function stillCurrent() { const a = currentAuth(); return a && credentials && a.rev === credentials.rev; }
-  function ownsLock() {
-    const held = load(KEY.lock);
-    return !!held && held.token === lockToken && typeof held.expires === 'number' && held.expires > Date.now();
-  }
-  function persist() {
-    if (!stillCurrent()) throw error('CHANGED');
-    if (!ownsLock()) throw error('LOCK');
-    if (day() !== state.day) return false;
-    if (!save(KEY.state, state)) throw error('STORAGE');
-    return true;
-  }
-  function allowed() {
-    if (blocked) throw error('RISK');
-    if (Date.now() > DEADLINE - 1500) throw error('BUDGET');
-    if (!stillCurrent()) throw error('CHANGED');
-    if (!ownsLock()) throw error('LOCK');
-    if (state && day() !== state.day) throw error('DAY');
-  }
-  function form(values) { return Object.keys(values).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(String(values[k]))).join('&'); }
-  function parseCookie(raw) {
-    if (typeof raw !== 'string' || raw.length > 20000 || /[\r\n]/.test(raw)) return null;
-    const found = {};
-    raw.split(';').forEach(part => {
-      const p = part.indexOf('='); if (p < 1) return;
-      const k = part.slice(0, p).trim(), v = part.slice(p + 1).trim();
-      if (k === 'SESSDATA' || k === 'bili_jct' || k === 'DedeUserID' || k === 'buvid3') {
-        if (Object.prototype.hasOwnProperty.call(found, k) && found[k] !== v) found.invalid = true;
-        found[k] = v;
-      }
-    });
-    if (found.invalid || !found.SESSDATA || !/^[\x21-\x7E]{8,4096}$/.test(found.SESSDATA) || /[;"\\]/.test(found.SESSDATA)) return null;
-    if (!/^[a-fA-F0-9]{32}$/.test(found.bili_jct || '') || !/^\d{1,20}$/.test(found.DedeUserID || '')) return null;
-    if (found.buvid3 && (!/^[\x21-\x7E]{8,512}$/.test(found.buvid3) || /[;"\\]/.test(found.buvid3))) return null;
-    return { cookie: 'SESSDATA=' + found.SESSDATA + '; bili_jct=' + found.bili_jct + '; DedeUserID=' + found.DedeUserID + (found.buvid3 ? '; buvid3=' + found.buvid3 : ''), csrf: found.bili_jct, uid: found.DedeUserID, buvid3: found.buvid3 || '' };
-  }
-  function capture() {
-    if (!$request || !/^https:\/\/(?:app|api)\.bilibili\.com\//i.test($request.url || '')) return;
-    const headers = $request.headers || {};
-    const cookieHeader = Object.keys(headers).filter(k => k.toLowerCase() === 'cookie')[0];
-    const parsed = parseCookie(cookieHeader ? headers[cookieHeader] : '');
-    if (!parsed) return;
-    const old = currentAuth();
-    if (old && old.cookie === parsed.cookie) return;
-    const auth = { v: 1, cookie: parsed.cookie, rev: token() };
-    if (!save(KEY.auth, auth)) { notify('Cookie 保存失败', '请重试。'); return; }
-    save(KEY.state, null);
-    notify('Cookie 获取成功', '在 Capture 参数中填 # 以停用捕获。');
-  }
-  function oneRequest(method, url, values) {
-    return new Promise((resolve, reject) => {
-      try { allowed(); } catch (e) { reject(e); return; }
-      const remaining = DEADLINE - Date.now() - 500;
-      const ms = Math.min(7500, remaining);
-      if (ms < 1000) { reject(error('BUDGET')); return; }
-      let settled = false, timer;
-      function settle(e, result) {
-        if (settled) return; settled = true;
-        if (typeof clearTimeout === 'function') { try { clearTimeout(timer); } catch (_) {} }
-        if (e) reject(e); else resolve(result);
-      }
-      timer = setTimeout(() => settle(error('TIMEOUT')), ms);
-      const options = { url, 'auto-redirect': false, 'auto-cookie': false, timeout: Math.max(1, Math.floor(ms / 1000)), headers: {
-        'User-Agent': UA, Cookie: credentials.cookie,
-        Referer: 'https://www.bilibili.com/', Origin: 'https://www.bilibili.com',
-        Accept: 'application/json', 'Cache-Control': 'no-cache'
-      } };
-      if (!/^https:\/\/api\.bilibili\.com\//.test(url)) { settle(error('INTERNAL')); return; }
-      if (method === 'POST') { options.body = form(values || {}); options.headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
-      const callback = (err, response, body) => {
-        if (settled) return;
-        if (err) { settle(error('NETWORK')); return; }
-        const status = number(response && (response.status || response.statusCode));
-        if (status !== 200) {
-          if (status === 403 || status === 412 || status === 429) blocked = true;
-          settle(error('HTTP', status === null ? 0 : status)); return;
-        }
-        let json;
-        try { json = typeof body === 'string' ? JSON.parse(body) : body; } catch (_) { settle(error('JSON')); return; }
-        if (!json || typeof json !== 'object' || number(json.code) === null) { settle(error('STRUCTURE')); return; }
-        const code = number(json.code);
-        if (code === -101 || code === -102 || code === -111) { blocked = true; settle(error('AUTH')); return; }
-        if (code === -352 || code === -403 || code === -412 || code === -509 || code === -799 || code === 34004 || code === 403 || code === 412 || code === 429) blocked = true;
-        settle(null, { code, data: json.data });
-      };
-      try {
-        if (method === 'POST') actionsStarted = true;
-        $httpClient[method === 'POST' ? 'post' : 'get'](options, callback);
-      }
-      catch (_) { settle(error('NETWORK')); }
-    });
-  }
-  async function request(method, url, values, retryRead) {
-    let result;
-    try { result = await oneRequest(method, url, values); }
-    catch (e) {
-      const temporary = e.kind === 'NETWORK' || e.kind === 'TIMEOUT' || e.kind === 'JSON' || (e.kind === 'HTTP' && (e.code === 408 || e.code >= 500));
-      if (method !== 'GET' || !retryRead || !temporary || blocked || Date.now() > DEADLINE - 17000) throw e;
-      result = await oneRequest(method, url, values);
-    }
-    if (result.code !== 0) throw error('API', result.code);
-    return result.data;
-  }
-  function rewardData(data) {
-    if (!data || flag(data.watch) === null || flag(data.share) === null || flag(data.login) === null) throw error('STRUCTURE');
-    return { watch: flag(data.watch), share: flag(data.share), login: flag(data.login) };
-  }
-  async function reward() { return rewardData(await request('GET', MAIN + '/x/member/web/exp/reward', null, true)); }
-  function pause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
-  function configuredCoinGoal() {
-    const arg = typeof $argument === 'string' ? $argument : '';
-    const m = arg.match(/(?:^|&)CoinCount=([^&]*)/);
-    if (!m) return 0;
-    if (!/^\d+$/.test(m[1])) return null;
-    const n = Number(m[1]);
-    return Number.isInteger(n) && n >= 0 && n <= 5 ? n : null;
-  }
-  async function dailyCoinCount() {
-    const exp = number(await request('GET', MAIN + '/x/web-interface/coin/today/exp', null, true));
-    if (exp === null || exp < 0 || exp > 50 || exp % 10 !== 0) throw error('STRUCTURE');
-    return exp / 10;
-  }
-  function saveCoinCount(count) {
-    const base = number(state.coinBase);
-    let pending = number(state.coinPending);
-    if (pending === null || pending < 0) pending = 0;
-    if (base !== null) pending = Math.max(0, pending - Math.max(0, count - base));
-    state.coinBase = count;
-    state.coinPending = count >= coinGoal ? 0 : pending;
-    report.coinCount = count;
-    if (!persist()) throw error('DAY');
-    return state.coinPending;
-  }
-  async function coinTask() {
-    if (coinGoal === 0) { report.coin = 'done'; report.coinCount = 0; return; }
-    if (!credentials.buvid3) { report.coin = 'skip'; note('投币未执行', error('BUVID')); return; }
-    let current;
-    try { current = await dailyCoinCount(); saveCoinCount(current); }
-    catch (e) { report.coin = 'unknown'; note('投币查询失败', e); return; }
-    if (current >= coinGoal) { report.coin = 'done'; return; }
-    if (current + state.coinPending >= coinGoal) { report.coin = 'pending'; return; }
-    let data;
-    try { data = await request('GET', MAIN + '/x/web-interface/popular?pn=1&ps=20', null, true); }
-    catch (e) { report.coin = 'todo'; note('投币视频查询失败', e); return; }
-    const seen = {};
-    const candidates = data && Array.isArray(data.list) ? data.list.filter(v => {
-      const aid = number(v && v.aid), mid = number(v && v.owner && v.owner.mid);
-      if (!(aid > 0 && mid > 0 && String(mid) !== credentials.uid && v.rights && number(v.rights.pay) === 0) || seen[aid]) return false;
-      seen[aid] = true; return true;
-    }).slice(0, 10) : [];
-    if (!candidates.length) { report.coin = 'todo'; note('投币未执行', error('STRUCTURE')); return; }
-    let lastError = null;
-    for (const item of candidates) {
-      if (current + state.coinPending >= coinGoal || current >= 5 || blocked) break;
-      try { allowed(); } catch (e) { lastError = e; break; }
-      state.coinPending += 1;
-      if (!persist()) throw error('DAY');
-      try {
-        await request('POST', MAIN + '/x/web-interface/coin/add', {
-          aid: number(item.aid), multiply: 1, select_like: 0, csrf: credentials.csrf
-        }, false);
-      } catch (e) {
-        if (e.kind === 'API') {
-          state.coinPending = Math.max(0, state.coinPending - 1);
-          if (!persist()) throw error('DAY');
-          if ([10003, 34002, 34005].indexOf(e.code) >= 0) { lastError = e; await pause(1200); continue; }
-        }
-        lastError = e; break;
-      }
-      await pause(1200);
-      try {
-        const before = current;
-        const updated = await dailyCoinCount();
-        const pending = saveCoinCount(updated);
-        current = updated;
-        if (updated >= coinGoal) { report.coin = 'done'; return; }
-        if (pending > 0) { report.coin = 'pending'; return; }
-        if (updated <= before) { report.coin = 'pending'; return; }
-      } catch (e) { report.coin = 'pending'; note('投币回查失败', e); return; }
-    }
-    report.coinCount = current;
-    report.coin = current >= coinGoal ? 'done' : state.coinPending > 0 ? 'pending' : 'todo';
-    if (report.coin === 'todo' && lastError) note('投币未完成', lastError);
-  }
-  async function video() {
-    const data = await request('GET', MAIN + '/x/web-interface/popular?pn=1&ps=5', null, true);
-    const items = data && Array.isArray(data.list) && data.list.filter(v => v && number(v.aid) > 0 && v.rights && number(v.rights.pay) === 0).slice(0, 2);
-    if (!items || !items.length) throw error('STRUCTURE');
-    let lastError = error('STRUCTURE');
-    for (const item of items) {
-      try {
-        const detail = await request('GET', MAIN + '/x/web-interface/view?aid=' + number(item.aid), null, true);
-        const aid = detail && number(detail.aid), cid = detail && number(detail.cid);
-        if (aid !== number(item.aid) || !(aid > 0 && cid > 0) || !detail.rights || number(detail.rights.pay) !== 0 || number(detail.state) !== 0) throw error('STRUCTURE');
-        return { aid, cid };
-      } catch (e) { lastError = e; if (blocked || e.kind === 'BUDGET' || e.kind === 'CHANGED') throw e; }
-    }
-    throw lastError;
-  }
-  async function historySnapshot(selected) {
-    const data = await request('GET', MAIN + '/x/web-interface/history/cursor?ps=10&type=archive', null, true);
-    if (!data || !Array.isArray(data.list)) throw error('STRUCTURE');
-    const item = data.list.filter(item => {
-      const h = item && item.history;
-      return h && h.business === 'archive' && number(h.oid) === selected.aid && number(h.cid) === selected.cid;
-    })[0];
-    if (!item) return null;
-    const at = number(item.view_at), progress = number(item.progress);
-    if (at === null || progress === null) throw error('STRUCTURE');
-    return { at, progress };
-  }
-  async function verifyHistory(selected, before, since) {
-    const after = await historySnapshot(selected);
-    return !!after && after.at >= since && after.at <= Math.floor(Date.now() / 1000) + 60 && after.progress >= 1 &&
-      (!before || after.at > before.at || after.progress !== before.progress);
-  }
-  async function mainTasks() {
-    let initial;
-    try { initial = await reward(); }
-    catch (e) { report.watch = 'skip'; report.share = 'skip'; note('进度查询失败', e); return; }
-    report.dailyLogin = initial.login;
-    report.watch = initial.watch && !state.watchNeedsHistory ? 'done' : 'todo';
-    report.share = initial.share ? 'done' : 'todo';
-    if (report.watch === 'done' && report.share === 'done') return;
-    let selected;
-    try { selected = await video(); }
-    catch (e) { note('视频准备', e); return; }
-    let needWatch = report.watch !== 'done';
-    const needShare = report.share !== 'done';
-    let baseline = null, historySince = 0;
-    if (needWatch) {
-      try { baseline = await historySnapshot(selected); }
-      catch (e) { needWatch = false; report.watch = 'skip'; note('历史查询失败', e); }
-    }
-    if (blocked || (!needWatch && !needShare)) return;
-    let watchError = null, shareError = null, historySubmitted = false, shareSubmitted = false;
-    if (needWatch) {
-      state.watchNeedsHistory = true;
-      if (!persist()) throw error('DAY');
-      try {
-        if (!initial.watch) {
-          await request('POST', MAIN + '/x/click-interface/web/heartbeat', {
-            aid: selected.aid, cid: selected.cid, type: 3, dt: 2, play_type: 0,
-            start_ts: Math.floor(Date.now() / 1000), played_time: 1, realtime: 1, csrf: credentials.csrf
-          }, false);
-        }
-      } catch (e) { watchError = e; }
-      if (!blocked) {
-        try {
-          historySince = Math.floor(Date.now() / 1000);
-          await request('POST', MAIN + '/x/v2/history/report', {
-            aid: selected.aid, cid: selected.cid, progress: 1, platform: 'web', csrf: credentials.csrf
-          }, false);
-          historySubmitted = true;
-        } catch (e) { watchError = e; }
-      }
-      report.watch = 'pending'; report.history = false;
-    }
-    if (needShare && !blocked) {
-      try {
-        await request('POST', MAIN + '/x/web-interface/share/add', { aid: selected.aid, csrf: credentials.csrf }, false);
-        shareSubmitted = true;
-      } catch (e) { shareError = e; }
-      report.share = 'pending';
-    }
-    if (blocked) {
-      if (watchError) note('观看', watchError);
-      if (shareError) note('分享', shareError);
-      return;
-    }
-    if (Date.now() < DEADLINE - 14000) await pause(1500);
-    let finalReward = null, queryError = null, historyError = null;
-    for (let round = 0; round < 2; round++) {
-      try { finalReward = await reward(); queryError = null; }
-      catch (e) { finalReward = null; queryError = e; }
-      if (needWatch && historySubmitted && !blocked) {
-        try { report.history = await verifyHistory(selected, baseline, historySince); historyError = null; }
-        catch (e) { historyError = e; }
-      }
-      const enough = finalReward && (!needWatch || (finalReward.watch && report.history)) && (!needShare || finalReward.share);
-      if (enough || blocked || Date.now() > DEADLINE - 20000 || round === 1) break;
-      await pause(1200);
-    }
-    if (finalReward) {
-      report.dailyLogin = finalReward.login;
-      if (needWatch) {
-        report.watch = finalReward.watch && report.history ? 'done' : finalReward.watch || historySubmitted ? 'pending' : 'todo';
-        if (report.watch === 'done') state.watchNeedsHistory = false;
-      }
-      if (needShare) report.share = finalReward.share ? 'done' : shareSubmitted ? 'pending' : 'todo';
-    } else {
-      if (needWatch) report.watch = 'pending';
-      if (needShare) report.share = shareSubmitted ? 'pending' : 'todo';
-    }
-    if (queryError) note('每日进度回查', queryError);
-    if (needWatch && report.watch !== 'done') {
-      if (watchError) note('观看', watchError);
-      if (historyError) note('历史回查', historyError);
-    }
-    if (needShare && report.share !== 'done' && shareError) note('分享', shareError);
-  }
-  function render() {
-    const label = value => ({ done: '✓', todo: '未完成', pending: '待确认', skip: '未执行', unknown: '未知' }[value] || '未知');
-    const crossedDay = state && day() !== state.day;
-    const coinText = coinGoal === 0 ? '' : report.coin === 'done' ? '   投币 ' + coinGoal + '/' + coinGoal : report.coin === 'pending' ? '   投币 待确认' : report.coin === 'skip' ? '   投币 未执行' : report.coin === 'unknown' ? '   投币 未知' : '   投币 ' + (report.coinCount === null ? 0 : Math.min(report.coinCount, coinGoal)) + '/' + coinGoal;
-    const complete = !crossedDay && report.login && report.dailyLogin === true && report.watch === 'done' && report.share === 'done' && (coinGoal === 0 || report.coin === 'done');
-    const login = report.dailyLogin === true ? '✓' : report.dailyLogin === false ? '未完成' : '未知';
-    const results = '登录 ' + login + '   观看 ' + label(report.watch) + '   分享 ' + label(report.share) + coinText;
-    if (crossedDay) return { complete: false, subtitle: actionsStarted ? '执行中断' : '未执行', body: '已跨日，请重新执行。' };
-    const subtitle = complete ? actionsStarted ? '执行完成' : '今日已完成' : !actionsStarted ? '未执行' : blocked ? '执行中断' : '已执行 · 未全部完成';
-    const lines = [];
-    if (actionsStarted || report.dailyLogin !== null || complete) lines.push(results);
-    if (issues.length) lines.push(issues[0]);
-    if (!lines.length) lines.push('任务未执行。');
-    return { complete, subtitle, body: lines.join('\n') };
-  }
-  async function run() {
-    const auth = currentAuth(), parsed = auth && parseCookie(auth.cookie);
-    coinGoal = configuredCoinGoal();
-    if (coinGoal === null) { notify('未执行', 'CoinCount需为0到5的整数。'); return; }
-    if (!auth || !auth.rev || !parsed) {
-      notify('未执行', '请先获取 Cookie。'); return;
-    }
-    credentials = { cookie: parsed.cookie, csrf: parsed.csrf, uid: parsed.uid, buvid3: parsed.buvid3, rev: auth.rev };
-    const held = load(KEY.lock);
-    if (held && typeof held.expires === 'number' && held.expires > Date.now() && held.expires < Date.now() + 120000) {
-      notify('未执行', '已有任务运行中。'); return;
-    }
-    lockToken = token();
-    if (!save(KEY.lock, { token: lockToken, expires: Date.now() + 90000 })) throw error('STORAGE');
-    const locked = load(KEY.lock);
-    if (!locked || locked.token !== lockToken) { notify('未执行', '已有任务运行中。'); return; }
-    const previous = load(KEY.state);
-    state = previous && previous.v === 1 && previous.day === day() && previous.rev === auth.rev ? previous : { v: 1, day: day(), rev: auth.rev, watchNeedsHistory: false, done: false, coinBase: null, coinPending: 0 };
-    if (!Number.isInteger(state.coinPending) || state.coinPending < 0) state.coinPending = 0;
-    if (number(state.coinBase) === null) state.coinBase = null;
-    const nav = await request('GET', MAIN + '/x/web-interface/nav', null, true);
-    if (!nav || nav.isLogin !== true) throw error('AUTH');
-    if (String(nav.mid) !== credentials.uid) throw error('ACCOUNT');
-    report.login = true;
-    await mainTasks();
-    if (report.dailyLogin !== null && !blocked) await coinTask();
-    else if (coinGoal === 0) report.coin = 'done';
-    const output = render();
-    state.done = output.complete && day() === state.day;
-    if (stillCurrent()) {
-      try { persist(); } catch (e) { note('状态保存', e); }
-    } else throw error('CHANGED');
-    const finalOutput = render();
-    notify(finalOutput.subtitle, finalOutput.body);
-  }
-  (async () => {
-    try {
-      if (typeof $request !== 'undefined') capture();
-      else await run();
-    } catch (e) {
-      const reason = safeError(e);
-      const authError = e && (e.kind === 'AUTH' || e.kind === 'ACCOUNT');
-      const detail = authError ? reason + '，请重新获取 Cookie。' : reason;
-      const results = actionsStarted ? render().body.split('\n')[0] + '\n' : '';
-      notify(actionsStarted ? '执行中断' : '未执行', results + detail);
-    } finally {
-      if (lockToken) { const held = load(KEY.lock); if (held && held.token === lockToken) save(KEY.lock, null); }
-      finish();
-    }
-  })();
-})();
+
+// ================= 配置 =================
+// 模块里用 #!arguments 改（CaptureCookie / CoinCount / Notify / LiveSign / Silver2Coin / VipTasks / CronTime）。
+// 编辑器里运行没有模块参数时，用这里的默认值；想临时指定 Cookie 也填这里。
+var CONFIG = {
+cookie: "", // 兜底 Cookie，一般留空（优先读抓取存下的）；编辑器里读不到存储时才粘到这里
+coin: 5, // 无模块参数时的投币数量 0-5
+capture: true, // 无模块参数时的抓取开关
+notify: true, // 无模块参数时是否通知
+liveSign: true, // 直播签到
+silver: true, // 银瓜子转硬币
+vip: true // 大会员任务（额外经验 + 大积分三日签到）
+};
+// =======================================
+
+var STORE_KEY = "bili_cookie";
+var AK_KEY = "bili_access_key";
+var APPKEY = "27eb53fc9058f8c3";
+var APPSEC = "c2ed53a74eeefe3cf99fbd01d8c9c375";
+var UA_WEB = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+// ---------- 启动诊断：每次运行第一行就把分流依据打全，截图一看便知 ----------
+var TRIGGER = (typeof $trigger !== "undefined" && $trigger) ? String($trigger) : "";
+var SCRIPT_TYPE = (typeof $script !== "undefined" && $script && $script.type) ? String($script.type) : "";
+var REQ_URL = (typeof $request !== "undefined" && $request && $request.url) ? String($request.url) : "";
+console.log("[B站签到] 启动 trigger=" + (TRIGGER || "<无>") + " script.type=" + (SCRIPT_TYPE || "<无>") + " request.url=" + (REQ_URL || "<无>"));
+
+// ---------- 基础工具 ----------
+var _done = false;
+function done(ret) {
+if (_done) return;
+_done = true;
+console.log("[B站签到] 结束 $done(" + (typeof ret === "undefined" ? "" : JSON.stringify(ret)) + ")");
+if (typeof ret === "undefined") $done(); else $done(ret);
+}
+function storeRead() { try { return $persistentStore.read(STORE_KEY); } catch (e) { console.log("[B站签到] 读存储异常 " + e); return null; } }
+function storeWrite(v) { try { return $persistentStore.write(v, STORE_KEY); } catch (e) { console.log("[B站签到] 写存储异常 " + e); return false; } }
+function akRead() { try { return $persistentStore.read(AK_KEY); } catch (e) { return null; } }
+function akWrite(v) { try { return $persistentStore.write(v, AK_KEY); } catch (e) { return false; } }
+function notify(title, body) {
+console.log("[B站签到] " + title + " | " + body);
+try { if (CFG.notify) $notification.post(title, "", body); } catch (e) { console.log("[B站签到] 通知异常 " + e); } }
+function cookieVal(cookie, name) {
+var m = String(cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
+return m ? decodeURIComponent(m[1]) : "";
+}
+function boolVal(v, dft) { if (v === undefined || v === "") return dft; return String(v) !== "false"; }
+
+// ---------- 参数合并：CONFIG 默认值 < 模块 $argument ----------
+function buildCfg() {
+var cfg = { cookie: CONFIG.cookie, coin: CONFIG.coin, capture: CONFIG.capture, notify: CONFIG.notify, liveSign: CONFIG.liveSign, silver: CONFIG.silver, vip: CONFIG.vip };
+function apply(k, v) {
+if (k === "CoinCount" && v !== "") cfg.coin = parseInt(v, 10);
+if (k === "CaptureCookie") cfg.capture = boolVal(v, cfg.capture);
+if (k === "Notify") cfg.notify = boolVal(v, cfg.notify);
+if (k === "LiveSign") cfg.liveSign = boolVal(v, cfg.liveSign);
+if (k === "Silver2Coin") cfg.silver = boolVal(v, cfg.silver);
+if (k === "VipTasks") cfg.vip = boolVal(v, cfg.vip);
+}
+if (typeof $argument !== "undefined" && $argument) {
+var raw = String($argument), parsed = null;
+try { parsed = JSON.parse(raw); } catch (e) {}
+if (parsed && typeof parsed === "object") {
+["CoinCount", "CaptureCookie", "Notify", "LiveSign", "Silver2Coin", "VipTasks"].forEach(function (k) { if (parsed[k] !== undefined) apply(k, parsed[k]); });
+if (parsed.ManualCookie) cfg.cookie = String(parsed.ManualCookie);
+} else {
+// k=v&k=v 形式；ManualCookie 约定放在最后整体提取，避免 Cookie 里的 ;=& 打乱解析
+var idx = raw.indexOf("ManualCookie=");
+var rest = raw;
+if (idx >= 0) { cfg.cookie = raw.slice(idx + "ManualCookie=".length); rest = raw.slice(0, idx).replace(/&$/, ""); }
+rest.split("&").forEach(function (kv) {
+var i = kv.indexOf("=");
+if (i <= 0) return;
+apply(kv.slice(0, i).trim(), kv.slice(i + 1).trim());
+});
+}
+}
+if (isNaN(cfg.coin)) cfg.coin = 5;
+cfg.coin = Math.max(0, Math.min(5, cfg.coin));
+return cfg;
+}
+var CFG = buildCfg();
+var IS_MANUAL_EVAL = (TRIGGER === "editor" || TRIGGER === "http-api");
+if (IS_MANUAL_EVAL) CFG.notify = true; // 手动测就是要看结果，强制通知
+
+// ---------- MD5（纯 JS，WBI / App 签名用；已用 RFC 1321 标准向量校验通过） ----------
+function safeAdd(x, y) { var l = (x & 0xffff) + (y & 0xffff); var m = (x >> 16) + (y >> 16) + (l >> 16); return (m << 16) | (l & 0xffff); }
+function rotL(n, c) { return (n << c) | (n >>> (32 - c)); }
+function cmn(q, a, b, x, s, t) { a = safeAdd(a, safeAdd(safeAdd(q, x), t)); return safeAdd(rotL(a, s), b); }
+function ff(a, b, c, d, x, s, t) { return cmn((b & c) | (~b & d), a, b, x, s, t); }
+function gg(a, b, c, d, x, s, t) { return cmn((b & d) | (c & ~d), a, b, x, s, t); }
+function hh(a, b, c, d, x, s, t) { return cmn(b ^ c ^ d, a, b, x, s, t); }
+function ii(a, b, c, d, x, s, t) { return cmn(c ^ (b | ~d), a, b, x, s, t); }
+function md5cycle(x, k) {
+var a = x[0], b = x[1], c = x[2], d = x[3];
+a = ff(a, b, c, d, k[0], 7, -680876936); d = ff(d, a, b, c, k[1], 12, -389564586); c = ff(c, d, a, b, k[2], 17, 606105819); b = ff(b, c, d, a, k[3], 22, -1044525330);
+a = ff(a, b, c, d, k[4], 7, -176418897); d = ff(d, a, b, c, k[5], 12, 1200080426); c = ff(c, d, a, b, k[6], 17, -1473231341); b = ff(b, c, d, a, k[7], 22, -45705983);
+a = ff(a, b, c, d, k[8], 7, 1770035416); d = ff(d, a, b, c, k[9], 12, -1958414417); c = ff(c, d, a, b, k[10], 17, -42063); b = ff(b, c, d, a, k[11], 22, -1990404162);
+a = ff(a, b, c, d, k[12], 7, 1804603682); d = ff(d, a, b, c, k[13], 12, -40341101); c = ff(c, d, a, b, k[14], 17, -1502002290); b = ff(b, c, d, a, k[15], 22, 1236535329);
+a = gg(a, b, c, d, k[1], 5, -165796510); d = gg(d, a, b, c, k[6], 9, -1069501632); c = gg(c, d, a, b, k[11], 14, 643717713); b = gg(b, c, d, a, k[0], 20, -373897302);
+a = gg(a, b, c, d, k[5], 5, -701558691); d = gg(d, a, b, c, k[10], 9, 38016083); c = gg(c, d, a, b, k[15], 14, -660478335); b = gg(b, c, d, a, k[4], 20, -405537848);
+a = gg(a, b, c, d, k[9], 5, 568446438); d = gg(d, a, b, c, k[14], 9, -1019803690); c = gg(c, d, a, b, k[3], 14, -187363961); b = gg(b, c, d, a, k[8], 20, 1163531501);
+a = gg(a, b, c, d, k[13], 5, -1444681467); d = gg(d, a, b, c, k[2], 9, -51403784); c = gg(c, d, a, b, k[7], 14, 1735328473); b = gg(b, c, d, a, k[12], 20, -1926607734);
+a = hh(a, b, c, d, k[5], 4, -378558); d = hh(d, a, b, c, k[8], 11, -2022574463); c = hh(c, d, a, b, k[11], 16, 1839030562); b = hh(b, c, d, a, k[14], 23, -35309556);
+a = hh(a, b, c, d, k[1], 4, -1530992060); d = hh(d, a, b, c, k[4], 11, 1272893353); c = hh(c, d, a, b, k[7], 16, -155497632); b = hh(b, c, d, a, k[10], 23, -1094730640);
+a = hh(a, b, c, d, k[13], 4, 681279174); d = hh(d, a, b, c, k[0], 11, -358537222); c = hh(c, d, a, b, k[3], 16, -722521979); b = hh(b, c, d, a, k[6], 23, 76029189);
+a = hh(a, b, c, d, k[9], 4, -640364487); d = hh(d, a, b, c, k[12], 11, -421815835); c = hh(c, d, a, b, k[15], 16, 530742520); b = hh(b, c, d, a, k[2], 23, -995338651);
+a = ii(a, b, c, d, k[0], 6, -198630844); d = ii(d, a, b, c, k[7], 10, 1126891415); c = ii(c, d, a, b, k[14], 15, -1416354905); b = ii(b, c, d, a, k[5], 21, -57434055);
+a = ii(a, b, c, d, k[12], 6, 1700485571); d = ii(d, a, b, c, k[3], 10, -1894986606); c = ii(c, d, a, b, k[10], 15, -1051523); b = ii(b, c, d, a, k[1], 21, -2054922799);
+a = ii(a, b, c, d, k[8], 6, 1873313359); d = ii(d, a, b, c, k[15], 10, -30611744); c = ii(c, d, a, b, k[6], 15, -1560198380); b = ii(b, c, d, a, k[13], 21, 1309151649);
+a = ii(a, b, c, d, k[4], 6, -145523070); d = ii(d, a, b, c, k[11], 10, -1120210379); c = ii(c, d, a, b, k[2], 15, 718787259); b = ii(b, c, d, a, k[9], 21, -343485551);
+x[0] = safeAdd(a, x[0]); x[1] = safeAdd(b, x[1]); x[2] = safeAdd(c, x[2]); x[3] = safeAdd(d, x[3]);
+}
+function md5hex(s) {
+s = unescape(encodeURIComponent(String(s)));
+var state = [1732584193, -271733879, -1732584194, 271733878];
+var n = s.length, total = (((n + 8) >> 6) + 1) * 16, words = [], i, j;
+for (i = 0; i < total; i++) words.push(0);
+for (j = 0; j < n; j++) words[j >> 2] |= s.charCodeAt(j) << ((j % 4) << 3);
+words[n >> 2] |= 0x80 << ((n % 4) << 3);
+words[total - 2] = n * 8;
+for (i = 0; i < total; i += 16) md5cycle(state, words.slice(i, i + 16));
+var out = "";
+for (i = 0; i < 4; i++) for (j = 0; j < 4; j++)
+out += ("0" + ((state[i] >> (j * 8 + 4)) & 0xf).toString(16)).slice(-1) + ("0" + ((state[i] >> (j * 8)) & 0xf).toString(16)).slice(-1);
+return out;
+}
+
+// ---------- WBI 签名（排行榜接口强制校验，不签返回 -352） ----------
+var MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52];
+function keyFromUrl(u) { var m = String(u || "").match(/\/([a-z0-9]+)\.png/); return m ? m[1] : ""; }
+function wbiSign(params, imgKey, subKey) {
+var raw = String(imgKey || "") + String(subKey || "");
+var mixin = MIXIN_TAB.map(function (i) { return raw.charAt(i); }).join("").slice(0, 32);
+var p = {}; for (var k in params) p[k] = params[k];
+p.wts = Math.floor(Date.now() / 1000);
+var query = Object.keys(p).sort().map(function (k2) {
+return encodeURIComponent(k2) + "=" + encodeURIComponent(String(p[k2]).replace(/[!'()*]/g, ""));
+}).join("&");
+return query + "&w_rid=" + md5hex(query + mixin);
+}
+
+// ---------- App 签名（参考脚本 generateSign：参数按 key 排序拼串 + appsec 做 md5） ----------
+function appSignBody(params) {
+var query = Object.keys(params).sort().map(function (k) { return k + "=" + params[k]; }).join("&");
+return query + "&sign=" + md5hex(query + APPSEC);
+}
+
+// ---------- 网络请求（回调式，失败回调 null 并打日志，永不抛异常） ----------
+function req(opt, cb) {
+var method = (opt.method || "GET").toLowerCase();
+try {
+$httpClient[method]({ url: opt.url, headers: opt.headers, body: opt.body, timeout: 15 }, function (err, resp, data) {
+if (err) { console.log("[B站签到] 请求失败 " + opt.url + " -> " + err); return cb(null); }
+try { cb(JSON.parse(data)); }
+catch (e) { console.log("[B站签到] 非JSON返回 " + opt.url); cb(null); }
+});
+} catch (e) { console.log("[B站签到] 请求异常 " + opt.url + " -> " + e); cb(null); }
+}
+
+// ================= 抓取模式 =================
+function captureMode() {
+console.log("[B站签到] 模式=抓Cookie");
+// 顺带抓 access_key（App 分享/大会员任务要用）：只出现在 App 接口的请求 URL 里
+var akm = REQ_URL.match(/[?&]access_key=([^&]+)/);
+if (akm && akm[1]) {
+var ak = decodeURIComponent(akm[1]);
+if (akRead() !== ak) { akWrite(ak); console.log("[B站签到] access_key 已保存 len=" + ak.length); }
+}
+if (!CFG.capture) return done({});
+var h = (typeof $request !== "undefined" && $request && $request.headers) || {};
+var ck = h["Cookie"] || h["cookie"] || "";
+if (ck && ck.indexOf("SESSDATA") >= 0) {
+var stored = storeRead() || "";
+var idNew = cookieVal(ck, "DedeUserID") + "|" + cookieVal(ck, "SESSDATA") + "|" + cookieVal(ck, "bili_jct");
+var idOld = cookieVal(stored, "DedeUserID") + "|" + cookieVal(stored, "SESSDATA") + "|" + cookieVal(stored, "bili_jct");
+if (stored === ck) {
+console.log("[B站签到] Cookie 未变化，跳过");
+} else if (idNew === idOld) {
+// 身份三字段没变，只是 b_lsid/_uuid 等次要字段轮换：静默更新为最新整串，绝不通知
+storeWrite(ck);
+console.log("[B站签到] Cookie 仅次要字段变化，静默更新");
+} else {
+// 身份真变了（新登录/会话刷新）：保存并通知，但 5 分钟内最多通知一条，防连环刷屏
+storeWrite(ck);
+var lastTs = 0;
+try { lastTs = parseInt($persistentStore.read("bili_capture_notify_ts") || "0", 10) || 0; } catch (e) {}
+if (Date.now() - lastTs > 300000) {
+try { $persistentStore.write(String(Date.now()), "bili_capture_notify_ts"); } catch (e) {}
+notify(ck.indexOf("bili_jct") >= 0 ? "B站 Cookie 抓取成功 ✅" : "B站 Cookie 已抓到但缺 bili_jct ⚠️",
+ck.indexOf("bili_jct") >= 0 ? "已保存，可在模块里关闭抓取开关" : "投币/分享需要 bili_jct，请用 Safari 网页版登录后刷新");
+} else console.log("[B站签到] Cookie 已更新（通知节流中，静默保存）");
+}
+} else {
+console.log("[B站签到] 本次请求无 SESSDATA，不保存");
+}
+done({});
+}
+
+// ================= 签到模式 =================
+function taskMode() {
+console.log("[B站签到] 模式=签到 来源=" + (TRIGGER || SCRIPT_TYPE || "cron"));
+console.log("[B站签到] 投币目标 " + CFG.coin + " 枚（启动不单独通知，只在完成/失败时通知一次）");
+
+var cookie = String(CFG.cookie || "").trim() || storeRead() || "";
+console.log("[B站签到] Cookie 长度=" + cookie.length + "（参数=" + String(CFG.cookie || "").length + " 存储=" + String(storeRead() || "").length + "）");
+if (String(CFG.cookie || "").trim()) storeWrite(String(CFG.cookie).trim());
+if (!cookie) {
+notify("B站签到失败", "没读到 Cookie：先用模块抓一次；或把 Cookie 填到脚本顶部 CONFIG.cookie 再运行");
+return done();
+}
+var csrf = cookieVal(cookie, "bili_jct");
+if (!csrf) { notify("B站签到失败", "Cookie 缺 bili_jct，无法投币/分享，请重新抓完整 Cookie"); return done(); }
+
+var headers = { Cookie: cookie, Referer: "https://www.bilibili.com/", "User-Agent": UA_WEB };
+var form = {}; for (var fk in headers) form[fk] = headers[fk];
+form["Content-Type"] = "application/x-www-form-urlencoded";
+form["Origin"] = "https://www.bilibili.com"; // 写操作接口查 Origin/Referer，缺了容易 -403 访问权限不足
+
+var S = { logs: [], candidates: [], already: 0, r: {}, accessKey: akRead() || "" };
+console.log("[B站签到] access_key=" + (S.accessKey ? "有(len=" + S.accessKey.length + ")" : "无（App 分享不可用，走 web 分享链）"));
+
+// 1) nav：确认登录（访问即完成每日登录经验）
+req({ url: "https://api.bilibili.com/x/web-interface/nav", headers: headers }, function (nav) {
+if (!nav || !nav.data || !nav.data.isLogin) {
+notify("B站签到失败", "Cookie 已失效/未登录（nav code=" + (nav && nav.code) + "），请重新抓取");
+return done();
+}
+S.uname = nav.data.uname; S.mid = nav.data.mid; S.money = nav.data.money;
+S.level = nav.data.level_info ? nav.data.level_info.current_level : "?";
+S.vipStatus = nav.data.vipStatus; S.vipType = nav.data.vipType;
+S.imgKey = keyFromUrl(nav.data.wbi_img && nav.data.wbi_img.img_url);
+S.subKey = keyFromUrl(nav.data.wbi_img && nav.data.wbi_img.sub_url);
+S.logs.push("登录✓");
+console.log("[B站签到] 登录成功 " + S.uname + " mid=" + S.mid + " Lv" + S.level + " vipStatus=" + S.vipStatus);
+
+// 2) 今日经验进度
+req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
+S.r = (reward && reward.data) || {};
+S.already = Math.floor((S.r.coins || 0) / 10);
+if (S.r.watch) S.logs.push("观看✓");
+if (S.r.share) S.logs.push("分享✓");
+S.logs.push("已投币 " + S.already + "/" + CFG.coin);
+if (S.r.watch && S.r.share && S.already >= CFG.coin) return extraTasks(headers, form, S, csrf);
+fetchDynamic(headers, form, S, csrf);
+});
+});
+}
+
+// 3a) 优先取关注动态里的视频（参考脚本同源：dynamic_new type_list=8）
+function fetchDynamic(headers, form, S, csrf) {
+req({ url: "https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/dynamic_new?uid=" + S.mid + "&type_list=8&from=&platform=web", headers: headers }, function (dyn) {
+var cards = (dyn && dyn.data && dyn.data.cards) || [];
+var vids = [];
+for (var i = 0; i < cards.length; i++) {
+try {
+var it = cards[i], card = JSON.parse(it.card || "{}");
+if (it.desc && it.desc.bvid && card.cid) vids.push({ aid: it.desc.rid, bvid: it.desc.bvid, cid: card.cid, short_link: card.short_link_v2 || "" });
+} catch (e) {}
+}
+console.log("[B站签到] 动态视频=" + vids.length);
+if (!vids.length) return fetchList(headers, form, S, csrf);
+S.candidates = vids;
+var video = vids[Math.floor(Math.random() * Math.min(10, vids.length))];
+runTasks(headers, form, S, csrf, video, video.cid);
+});
+}
+
+// 3b) 回退：排行榜（WBI 签名，失败再回退未签名）
+function fetchList(headers, form, S, csrf) {
+var signed = (S.imgKey && S.subKey)
+? "https://api.bilibili.com/x/web-interface/ranking/v2?" + wbiSign({ rid: 0, type: "all" }, S.imgKey, S.subKey)
+: null;
+var plain = "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all";
+var use = function (url, isRetry) {
+req({ url: url, headers: headers }, function (rank) {
+if ((!rank || rank.code !== 0) && !isRetry) {
+console.log("[B站签到] 排行榜失败 code=" + (rank && rank.code) + "，回退未签名接口");
+return use(plain, true);
+}
+afterList(rank, headers, form, S, csrf);
+});
+};
+use(signed || plain, signed ? false : true);
+}
+
+function afterList(rank, headers, form, S, csrf) {
+S.candidates = (rank && rank.data && rank.data.list) || [];
+console.log("[B站签到] 候选视频=" + S.candidates.length);
+if (!S.candidates.length) { S.logs.push("未取到视频列表，观看/分享/投币跳过"); return extraTasks(headers, form, S, csrf); }
+var video = S.candidates[Math.floor(Math.random() * Math.min(10, S.candidates.length))];
+req({ url: "https://api.bilibili.com/x/player/pagelist?bvid=" + video.bvid, headers: headers }, function (pages) {
+var cid = (pages && pages.data && pages.data[0]) ? pages.data[0].cid : video.cid;
+runTasks(headers, form, S, csrf, video, cid);
+});
+}
+
+// 4) 观看 -> 分享 -> 投币
+function runTasks(headers, form, S, csrf, video, cid) {
+var doWatch = function (next) {
+if (S.r.watch) return next();
+req({ url: "https://api.bilibili.com/x/click-interface/web/heartbeat", method: "POST", headers: form,
+body: "aid=" + video.aid + "&bvid=" + video.bvid + "&cid=" + cid + "&mid=" + S.mid + "&csrf=" + csrf +
+"&played_time=30&realtime=30&start_ts=" + Math.floor(Date.now() / 1000) + "&type=3&dt=2&play_type=1" },
+function (w) { S.logs.push("观看" + (w && w.code === 0 ? "✓" : "提交(code=" + (w && w.code) + ")")); next(); });
+};
+doWatch(function () { doShare(headers, form, S, csrf, video, cid, function () { coinLoop(0, CFG.coin - S.already, headers, form, S, csrf); }); });
+}
+
+// 5) 分享：App 签名 /x/share/finish 优先（参考脚本的活接口），失败回退 web 链
+function doShare(headers, form, S, csrf, video, cid, next) {
+if (S.r.share) return next();
+var webChain = function () { shareWebChain(form, S, csrf, video, next); };
+if (!S.accessKey) { console.log("[B站签到] 无 access_key，跳过 App 分享"); return webChain(); }
+var link = encodeURIComponent(String(video.short_link || ("https://www.bilibili.com/video/" + video.bvid + "/")).replace(/\\\//g, "/"));
+var params = {
+access_key: S.accessKey, actionKey: "appkey", appkey: APPKEY, build: "72700100",
+c_locale: "zh-Hans_CN", device: "phone", disable_rcmd: "0", link: link, mobi_app: "iphone",
+object_extra_fields: "%7B%7D", oid: String(video.aid), panel_type: "1", platform: "ios",
+s_locale: "zh-Hans_CN", share_channel: "WEIXIN", share_id: "main.ugc-video-detail.0.0.pv",
+share_origin: "vinfo_share", sid: String(cid || ""), spm_id: "main.ugc-video-detail.0.0",
+statistics: "%7B%22appId%22%3A1%2C%22version%22%3A%228.44.0%22%2C%22abtest%22%3A%22%22%2C%22platform%22%3A1%7D",
+success: "1", ts: String(Math.floor(Date.now() / 1000))
+};
+req({ url: "https://api.bilibili.com/x/share/finish", method: "POST",
+headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA_WEB },
+body: appSignBody(params) },
+function (s) {
+console.log("[B站签到] App分享返回 code=" + (s && s.code) + " message=" + ((s && s.message) || ""));
+if (s && s.code === 0) { S.logs.push("分享✓"); return next(); }
+webChain();
+});
+}
+
+// 5b) web 分享兜底链（v6）：换视频 × 换接口
+function shareWebChain(form, S, csrf, firstVideo, next) {
+var order = [firstVideo];
+for (var oi = 0; oi < S.candidates.length && order.length < 5; oi++) if (S.candidates[oi] !== firstVideo) order.push(S.candidates[oi]);
+var methods = [
+{ name: "share/add(aid)", url: "https://api.bilibili.com/x/web-interface/share/add", body: function (v) { return "aid=" + v.aid + "&csrf=" + csrf; } },
+{ name: "share/finish/add", url: "https://api.bilibili.com/x/share/finish/add", body: function (v) { return "oid=" + v.aid + "&type=2&csrf=" + csrf; } },
+{ name: "share/add(bvid)", url: "https://api.bilibili.com/x/web-interface/share/add", body: function (v) { return "bvid=" + v.bvid + "&csrf=" + csrf; } }
+];
+var lastCode = null, lastMsg = "";
+var tryShare = function (vi, mi) {
+if (vi >= order.length) { S.logs.push("分享失败(code=" + lastCode + " " + lastMsg + ")"); return next(); }
+if (mi >= methods.length) return tryShare(vi + 1, 0);
+var v = order[vi], m = methods[mi];
+var shareForm = {}; for (var sk in form) shareForm[sk] = form[sk];
+shareForm["Referer"] = "https://www.bilibili.com/video/" + v.bvid + "/";
+req({ url: m.url, method: "POST", headers: shareForm, body: m.body(v) }, function (s) {
+console.log("[B站签到] 分享尝试 " + v.bvid + " " + m.name + " code=" + (s && s.code) + " message=" + ((s && s.message) || ""));
+if (s && s.code === 0) { S.logs.push("分享✓"); return next(); }
+lastCode = s && s.code; lastMsg = (s && s.message) || "";
+tryShare(vi, mi + 1);
+});
+};
+tryShare(0, 0);
+}
+
+// 6) 投币
+function coinLoop(idx, need, headers, form, S, csrf) {
+if (CFG.coin === 0) { S.logs.push("投币关闭(0)"); return extraTasks(headers, form, S, csrf); }
+if (need <= 0 || idx >= S.candidates.length) return extraTasks(headers, form, S, csrf);
+var v = S.candidates[idx];
+req({ url: "https://api.bilibili.com/x/web-interface/coin/add", method: "POST", headers: form,
+body: "aid=" + v.aid + "&multiply=1&select_like=1&cross_domain=true&csrf=" + csrf },
+function (c) {
+console.log("[B站签到] 投币 " + v.bvid + " code=" + (c && c.code) + " " + ((c && c.message) || ""));
+if (c && c.code === 0) { need--; S.logs.push("投币✓ " + v.bvid); }
+if (c && (c.code === -104 || c.code === -111)) return extraTasks(headers, form, S, csrf); // -104 今日上限 / -111 csrf失效
+coinLoop(idx + 1, need, headers, form, S, csrf);
+});
+}
+
+// 7) 附加任务：直播签到 -> 银瓜子转硬币 -> 大会员任务，互不中断，最后统一 finish
+function extraTasks(headers, form, S, csrf) {
+var steps = [];
+if (CFG.liveSign) steps.push(function (next) { liveSign(headers, S, next); });
+if (CFG.silver) steps.push(function (next) { silver2coin(headers, S, csrf, next); });
+if (CFG.vip && S.vipStatus === 1) {
+steps.push(function (next) { vipExtraExp(headers, S, csrf, next); });
+steps.push(function (next) { bigScoreSign(headers, S, csrf, next); });
+}
+(function run(i) {
+if (i >= steps.length) return finish(headers, S);
+steps[i](function () { run(i + 1); });
+})(0);
+}
+
+// 直播签到（参考脚本中标注已下线：接口若返回失败只记录，不影响其他任务）
+function liveSign(headers, S, next) {
+req({ url: "https://api.live.bilibili.com/xlive/web-ucenter/v1/sign/DoSign", headers: headers }, function (r) {
+console.log("[B站签到] 直播签到 code=" + (r && r.code) + " message=" + ((r && r.message) || ""));
+if (r && r.code === 0) S.logs.push("直播签到✓" + (r.data && r.data.text ? "(" + r.data.text + ")" : ""));
+else if (r && r.code === 1011040) S.logs.push("直播签到✓(今日已签)");
+else S.logs.push("直播签到失败(code=" + (r && r.code) + ")");
+next();
+});
+}
+
+// 银瓜子转硬币（650 银瓜子 = 1 硬币，每天一次；code=403 为今日已兑换/银瓜子不足）
+function silver2coin(headers, S, csrf, next) {
+req({ url: "https://api.live.bilibili.com/xlive/revenue/v1/wallet/silver2coin", method: "POST",
+headers: { Cookie: headers.Cookie, "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA_WEB },
+body: "csrf=" + csrf + "&csrf_token=" + csrf },
+function (r) {
+console.log("[B站签到] 银瓜子转硬币 code=" + (r && r.code) + " message=" + ((r && r.message) || ""));
+if (r && r.code === 0) S.logs.push("银瓜子转硬币✓(余银瓜子 " + (r.data ? r.data.silver : "?") + ")");
+else if (r && r.code === 403) S.logs.push("银瓜子转硬币跳过(" + (r.message || "已兑换/不足") + ")");
+else S.logs.push("银瓜子转硬币失败(code=" + (r && r.code) + ")");
+next();
+});
+}
+
+// 大会员每日额外经验（+10）：先查状态，未领才领；领取走 App 签名
+function vipExtraExp(headers, S, csrf, next) {
+if (!S.accessKey) { console.log("[B站签到] 无 access_key，跳过大会员额外经验"); return next(); }
+var statUrl = "https://api.bilibili.com/x/vip/web/vip_center/v2?csrf=" + csrf + "&access_key=" + S.accessKey + "&appkey=" + APPKEY +
+"&statistics=%7B%22appId%22%3A1%2C%22version%22%3A%228.44.0%22%2C%22abtest%22%3A%22%22%2C%22platform%22%3A1%7D";
+req({ url: statUrl, headers: headers }, function (r) {
+var exp = r && r.data && r.data.experience;
+console.log("[B站签到] 大会员经验状态 code=" + (r && r.code) + " state=" + (exp && exp.state));
+if (!exp) return next();
+if (exp.state !== 0) { S.logs.push("大会员经验✓(今日已领)"); return next(); }
+var params = {
+csrf: csrf, ts: String(Math.floor(Date.now() / 1000)),
+buvid: cookieVal(headers.Cookie, "Buvid") || cookieVal(headers.Cookie, "buvid3") || "",
+mobi_app: "iphone", platform: "ios", appkey: APPKEY, access_key: S.accessKey
+};
+req({ url: "https://api.bilibili.com/x/vip/experience/add", method: "POST",
+headers: { "Content-Type": "application/x-www-form-urlencoded", "app-key": "iphone", "User-Agent": UA_WEB },
+body: appSignBody(params) },
+function (a) {
+console.log("[B站签到] 大会员经验领取 code=" + (a && a.code) + " message=" + ((a && a.message) || ""));
+S.logs.push(a && a.code === 0 ? "大会员经验✓(+10)" : "大会员经验失败(code=" + (a && a.code) + ")");
+next();
+});
+});
+}
+
+// 大积分三日签到：先查状态，未签才签
+function bigScoreSign(headers, S, csrf, next) {
+if (!S.accessKey) { console.log("[B站签到] 无 access_key，跳过大积分签到"); return next(); }
+var statUrl = "https://api.bilibili.com/x/vip/vip_center/sign_in/three_days_sign?csrf=" + csrf + "&access_key=" + S.accessKey + "&appkey=" + APPKEY +
+"&statistics=%7B%22appId%22%3A1%2C%22version%22%3A%228.44.0%22%2C%22abtest%22%3A%22%22%2C%22platform%22%3A1%7D";
+req({ url: statUrl, headers: headers }, function (r) {
+var signed = r && r.data && r.data.three_day_sign && r.data.three_day_sign.signed;
+console.log("[B站签到] 大积分签到状态 code=" + (r && r.code) + " signed=" + signed);
+if (signed === undefined || signed === null) return next();
+if (signed) { S.logs.push("大积分签到✓(今日已签)"); return next(); }
+var signForm = {}; for (var k in headers) signForm[k] = headers[k];
+signForm["Referer"] = "https://big.bilibili.com/mobile/bigPoint/task";
+signForm["Content-Type"] = "application/x-www-form-urlencoded";
+req({ url: "https://api.bilibili.com/pgc/activity/score/task/sign2?csrf=" + csrf, method: "POST", headers: signForm,
+body: "device=phone&ts=" + Math.floor(Date.now() / 1000) },
+function (a) {
+console.log("[B站签到] 大积分签到 code=" + (a && a.code) + " message=" + ((a && a.message) || ""));
+S.logs.push(a && a.code === 0 ? "大积分签到✓" : "大积分签到失败(code=" + (a && a.code) + ")");
+next();
+});
+});
+}
+
+// 8) 汇总：重新查经验进度后发完成通知
+function finish(headers, S) {
+req({ url: "https://api.bilibili.com/x/member/web/exp/reward", headers: headers }, function (reward) {
+var r = (reward && reward.data) || S.r || {};
+var exp = (r.login ? 5 : 0) + (r.watch ? 10 : 0) + (r.share ? 5 : 0) + (r.coins || 0);
+notify("B站签到完成", S.uname + " · Lv" + S.level + " · 硬币 " + (S.money != null ? S.money : "?") +
+"\n今日经验 " + exp + "\n" + S.logs.join(" · "));
+done();
+});
+}
+
+// ================= 分流入口 =================
+// 手动 evaluate（编辑器/API）永远优先走签到；其次按声明类型判断抓取；其余走签到
+try {
+if (IS_MANUAL_EVAL) taskMode();
+else if (SCRIPT_TYPE === "http-request") captureMode();
+else if (SCRIPT_TYPE === "" && REQ_URL && REQ_URL.indexOf("bilibili.com") >= 0) captureMode(); // 无 $script 时的兜底
+else taskMode();
+} catch (e) {
+console.log("[B站签到] 顶层异常 " + (e && e.stack ? e.stack : e));
+try { $notification.post("B站签到异常", "", String(e)); } catch (e2) {}
+done({});
+}
