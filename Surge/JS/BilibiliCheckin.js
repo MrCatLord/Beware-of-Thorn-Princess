@@ -1,10 +1,3 @@
-/* Bilibili Daily
- * Single account. No coins, purchases, favourites, follows or external telemetry.
- * Credentials stay in Surge persistent storage. Never log headers or responses.
- * Standalone source; no eval, external dependencies, remote code or device spoofing.
- */
-
-
 (function () {
   'use strict';
   const KEY = { auth: 'bili_daily_v1_auth', state: 'bili_daily_v1_state', lock: 'bili_daily_v1_lock' };
@@ -82,8 +75,6 @@
     return { cookie: 'SESSDATA=' + found.SESSDATA + '; bili_jct=' + found.bili_jct + '; DedeUserID=' + found.DedeUserID + (found.buvid3 ? '; buvid3=' + found.buvid3 : ''), csrf: found.bili_jct, uid: found.DedeUserID, buvid3: found.buvid3 || '' };
   }
   function capture() {
-    const argument = typeof $argument === 'string' ? $argument : '';
-    if (!/(?:^|&)Capture=(?:true|1)(?:&|$)/i.test(argument)) return;
     if (!$request || !/^https:\/\/(?:app|api)\.bilibili\.com\//i.test($request.url || '')) return;
     const headers = $request.headers || {};
     const cookieHeader = Object.keys(headers).filter(k => k.toLowerCase() === 'cookie')[0];
@@ -94,7 +85,7 @@
     const auth = { v: 1, cookie: parsed.cookie, rev: token() };
     if (!save(KEY.auth, auth)) { notify('Cookie 保存失败', '请重试。'); return; }
     save(KEY.state, null);
-    notify('Cookie 获取成功', '请关闭 Capture。');
+    notify('Cookie 获取成功', '在 Capture 参数中填 # 以停用捕获。');
   }
   function oneRequest(method, url, values) {
     return new Promise((resolve, reject) => {
