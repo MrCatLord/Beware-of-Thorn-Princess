@@ -1,4 +1,4 @@
-/* Bilibili Daily for Surge · v1.0.1
+/* Bilibili Daily
  * Single account. No coins, purchases, favourites, follows or external telemetry.
  * Credentials stay in Surge persistent storage. Never log headers or responses.
  * Standalone source; no eval, external dependencies, remote code or device spoofing.
