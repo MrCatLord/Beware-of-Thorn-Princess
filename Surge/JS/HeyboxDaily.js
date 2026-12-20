@@ -285,7 +285,7 @@ function captureRequest(r){try{const u=new URL(r.url),cookies=cookieMap(headerVa
   if($persistentStore.write(JSON.stringify(next),'HeyboxDaily.Session.v1'))return true;return false;
  }catch(_){return false;}}
 function notify(title,body){try{$notification.post(title,'小黑盒每日任务',body);}catch(_){}}
-async function main(){const args=parseArgs(typeof $argument==='string'?$argument:'');const mode=args.mode||'run';if(mode==='clear'){$persistentStore.write(null,'HeyboxDaily.Session.v1');notify('小黑盒登录态','已清除本地保存的登录态');$done();return;}if(mode==='capture'){if(truthy(args.cookie))captureRequest(typeof $request==='object'?$request:{});$done();return;}
+async function main(){const args=parseArgs(typeof $argument==='string'?$argument:'');const mode=args.mode||'run';if(mode==='clear'){$persistentStore.write(null,'HeyboxDaily.Session.v1');$persistentStore.write(null,'HeyboxDaily.CaptureNotified.v1');notify('小黑盒登录态','已清除本地保存的登录态');$done();return;}if(mode==='capture'){if(truthy(args.cookie)){const captured=captureRequest(typeof $request==='object'?$request:{});if(captured&&$persistentStore.read('HeyboxDaily.CaptureNotified.v1')!=='1'){notify('小黑盒登录态','已从 App 捕获 Cookie，可手动运行任务。');$persistentStore.write('1','HeyboxDaily.CaptureNotified.v1');}} $done();return;}
   if(!truthy(args.cookie)){console.log('[Heybox] Cookie 开关关闭，未发起请求');$done();return;}
   let session;try{session=JSON.parse($persistentStore.read('HeyboxDaily.Session.v1')||'null');}catch(_){}
   if(!session||!session.pkey||!session.x_xhh_tokenid||!session.heybox_id){const m='未抓到登录态。启用 Cookie 后，请在已登录的小黑盒中刷新一次页面。';notify('小黑盒：尚未准备好',m);console.log('[Heybox] no captured session');$done();return;}
