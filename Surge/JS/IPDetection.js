@@ -5,9 +5,12 @@
 * 评分只取匹配落地 IPv4 的 IPPure 接口。缺分最多重试一次，仍无分显示 —。
 * 每家出口来源一票，拒绝混用不同出口的地理信息。
 * 地区先看支持的来源数，同票再比较权重。IPPure 只在评分时独占优先权。
-* ipify_fallback=1 可在 IPv4 无多数或仅单源时加查 ipify，默认关闭。
+* ipify 补查默认开启：IPv4 无多数或仅单源时加查 ipify，ipify_fallback=0 可关闭。
 * entrance_geo=0 可停止单独查询入口归属地。仅向 HTTPS 地址发起检测。
-* ipapi_is=1 可启用低配额的匿名地理查询，默认关闭。
+* ipapi_is=1 可启用低配额的匿名地理查询，默认关闭；开启后也只在地区来源
+* 分歧或缺失时才查询，省配额。
+* score_fallback=1 时 IPPure 缺分改查 ProxyCheck 并标注来源，默认关闭。
+* 单源或投票分裂时照常显示面板，末尾标注未验证/不一致，不再放弃整面板。
 * 入口与落地相同时复用归属地。出口不一致时只采用匹配所选出口的带标记记录。
 */
 
@@ -32,6 +35,7 @@ ipSB: "https://api-ipv4.ip.sb/geoip",
 cleanIP: "https://api.cleanip.io/api/v2/",
 
 ipify: "https://api.ipify.org?format=json",
+proxyCheck: "https://proxycheck.io/v2/",
 ipQuery: "https://api.ipquery.io/",
 ipapiIs: "https://api.ipapi.is/?q=",
 dbip: "https://api.db-ip.com/v2/free/",
@@ -71,23 +75,14 @@ const args = parseArguments(typeof $argument === "string"? $argument: "");
 PANEL_TITLE = args.panel_title || DEFAULT_TITLE;
 CLEANIP_KEY = (args.cleanip_key || "").trim();
 
-// 调试模式（模块参数加 debug=1 时开启）：把节点名解析过程附在面板末尾，定位用，平时不显示
-const PANEL_DEBUG = args.debug === "1";
-const DEBUG_LINES = [];
-let probeFieldLogged = false;
-function dbg(line) {
-if (!PANEL_DEBUG) return;
-DEBUG_LINES.push(String(line).slice(0, 110));
-}
-
 CFG.icon = args.panel_icon || CFG.icon;
 CFG.iconColor = args.panel_color || CFG.iconColor;
 
 if (args.timeout && Number(args.timeout) > 0) {
-CFG.timeout = Math.min(Number(args.timeout), 15);
+CFG.timeout = Math.max(2, Math.min(Number(args.timeout), 15));
 }
 if (args.total_timeout && Number(args.total_timeout) > 0) {
-CFG.totalTimeout = Math.min(Number(args.total_timeout), 30);
+CFG.totalTimeout = Math.max(8, Math.min(Number(args.total_timeout), 30));
 }
 
 // =====================================
@@ -365,7 +360,7 @@ let verification = verifyOutboundConsistency(entries);
 
 // 同一家服务的复测不能当作第二张独立选票。
 // 只用 IPv4 回显复核纯 IPv4 结果，IPv6 不参与这次补查。
-if (args.ipify_fallback === "1" && ["single","split"].includes(verification.consensus)
+if (args.ipify_fallback !== "0" && ["single","split"].includes(verification.consensus)
     && Object.keys(verification.votes).every(ip => !ip.includes(":"))) {
   const check = await getJSON(CFG.ipify, null, 2);
   const v4 = normalizeIP(check?.ip);
@@ -503,6 +498,15 @@ broadcast: initial.broadcast ?? retry.broadcast
 };
 }
 
+// 可选兜底（score_fallback=1）：IPPure 缺分时查 ProxyCheck，显示时标注来源，
+// 避免把两家口径不同的分数混成一个数。默认关闭。
+async function getProxyCheckScore(ip) {
+if (args.score_fallback !== "1" || ip.includes(":")) return null;
+const data = await getJSON(CFG.proxyCheck + encodeURIComponent(ip) + "?vpn=1&risk=1", null, 3.5);
+const entry = data && typeof data === "object" ? data[ip] : null;
+return validScore(entry?.risk);
+}
+
 // 网络接入方式和住宅属性分开判断。移动网络本身不证明是住宅宽带。
 function getIPType(pureData, cleanData, flags = {}) {
 const cleanType = cleanData?.type;
@@ -513,12 +517,15 @@ const residential = [pureData?.residential, cleanData?.residential];
 const yes = residential.includes(true);
 const no = residential.includes(false);
 let type = "未知";
-if (mobile) {
-if (!hosting && !business) type = "移动/无线 IP";
-} else if (hosting || business) {
+if (hosting || business) {
 if (!yes) type = hosting && business ? "非住宅 IP" : hosting ? "机房 IP" : "商业 IP";
+} else if (mobile) {
+type = "移动/无线 IP";
 } else if (yes !== no) {
 type = yes ? "住宅 IP" : "非住宅 IP";
+} else if (flags?.proxy === true) {
+// 住宅属性无结论时，已知代理/VPN 出口不按住宅处理
+type = "非住宅 IP";
 }
 
 const labels = [pureData?.broadcast, cleanData?.broadcast].filter(x => typeof x === "boolean");
@@ -1122,7 +1129,7 @@ ID: ["indonesia"], PH: ["philippines"], TR: ["turkey", "türkiye"]
 
 // 兼容缺少国家代码的英文国家名。
 const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
-"ascension island":"AC",
+"ascension island":"SH",
 "andorra":"AD",
 "united arab emirates":"AE",
 "afghanistan":"AF",
@@ -1144,7 +1151,7 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "barbados":"BB",
 "bangladesh":"BD",
 "belgium":"BE",
-"burkina faso":"HV",
+"burkina faso":"BF",
 "bulgaria":"BG",
 "bahrain":"BH",
 "burundi":"BI",
@@ -1164,7 +1171,7 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "belize":"BZ",
 "canada":"CA",
 "cocos (keeling) islands":"CC",
-"congo - kinshasa":"ZR",
+"congo - kinshasa":"CD",
 "central african republic":"CF",
 "congo - brazzaville":"CG",
 "switzerland":"CH",
@@ -1175,22 +1182,22 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "china":"CN",
 "colombia":"CO",
 "clipperton island":"CP",
-"sark":"CQ",
+"sark":"GG",
 "costa rica":"CR",
-"serbia":"YU",
+"serbia":"RS",
 "cuba":"CU",
 "cape verde":"CV",
 "christmas island":"CX",
 "cyprus":"CY",
 "czechia":"CZ",
 "germany":"DE",
-"diego garcia":"DG",
+"diego garcia":"IO",
 "djibouti":"DJ",
 "denmark":"DK",
 "dominica":"DM",
 "dominican republic":"DO",
 "algeria":"DZ",
-"ceuta & melilla":"EA",
+"ceuta & melilla":"ES",
 "ecuador":"EC",
 "estonia":"EE",
 "egypt":"EG",
@@ -1205,7 +1212,7 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "falkland islands":"FK",
 "micronesia":"FM",
 "faroe islands":"FO",
-"france":"FX",
+"france":"FR",
 "gabon":"GA",
 "united kingdom":"UK",
 "grenada":"GD",
@@ -1231,7 +1238,7 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "croatia":"HR",
 "haiti":"HT",
 "hungary":"HU",
-"canary islands":"IC",
+"canary islands":"ES",
 "indonesia":"ID",
 "ireland":"IE",
 "israel":"IL",
@@ -1323,7 +1330,7 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "réunion":"RE",
 "zimbabwe":"ZW",
 "romania":"RO",
-"russia":"SU",
+"russia":"RU",
 "rwanda":"RW",
 "saudi arabia":"SA",
 "solomon islands":"SB",
@@ -1354,7 +1361,7 @@ const EN_NAME_TO_CODE = Object.assign(Object.create(null), {
 "thailand":"TH",
 "tajikistan":"TJ",
 "tokelau":"TK",
-"timor-leste":"TP",
+"timor-leste":"TL",
 "turkmenistan":"TM",
 "tunisia":"TN",
 "tonga":"TO",
@@ -1400,12 +1407,22 @@ if (!ip || isPrivateOrLoopbackIP(ip) || (light && args.entrance_geo === "0")) re
 const fallbacks = (fallbackGeos || []).filter(Boolean);
 
 const noGeo = Promise.resolve(null);
-const [ipqRaw, iisRaw, dbiRaw, gjsRaw] = await Promise.all([
+const [ipqRaw, dbiRaw, gjsRaw] = await Promise.all([
 getJSON(CFG.ipQuery + encodeURIComponent(ip), undefined, 3.5),
-light || args.ipapi_is !== "1" ? noGeo : getJSON(CFG.ipapiIs + encodeURIComponent(ip), undefined, 3.5),
 getJSON(CFG.dbip + encodeURIComponent(ip), undefined, 3.5),
 light ? noGeo : getJSON(CFG.geojs + encodeURIComponent(ip) + ".json", undefined, 3.5)
 ]);
+// ipapi.is 配额低：开启后也只在地区来源分歧或全部缺失时才补查
+let iisRaw = null;
+if (!light && args.ipapi_is === "1") {
+const codes = new Set();
+const addCode = c => { const v = String(c || "").trim().toUpperCase(); if (/^[A-Z]{2}$/.test(v)) codes.add(v); };
+addCode(ipqRaw?.location?.country_code);
+addCode(dbiRaw?.countryCode);
+addCode(gjsRaw?.country_code);
+for (const f of fallbacks) addCode(f.countryCode);
+if (codes.size !== 1) iisRaw = await getJSON(CFG.ipapiIs + encodeURIComponent(ip), undefined, 3.5);
+}
 // 防止跨地址拼接，ipapi.is 无密钥时可能只提供部分字段。
 const same = value => normalizeIP(value) === ip;
 const ipq = same(ipqRaw?.ip) ? ipqRaw : null;
@@ -1732,13 +1749,6 @@ const isProxy = /\(Proxy\)/i.test(remote);
 // 本轮新增探测请求的实际策略候选：走代理的请求权重更高（直连请求也会带策略名，避免喧宾夺主）；
 // 出口探测请求的候选单独计票并优先采用，与落地 IP 保持同源
 const weight = isProxy ? 2 : 1;
-if (PANEL_DEBUG && !probeFieldLogged) {
-probeFieldLogged = true;
-dbg("记录键：" + Object.keys(item).join(","));
-const f0 = extractPolicyCandidates(item);
-dbg("主字段：" + (f0.primary.join(" | ") || "（无）"));
-dbg("深挖：" + (f0.extra.join(" | ") || "（无）"));
-}
 const found = extractPolicyCandidates(item);
 // 节点候选只认 Surge 标注的主字段（权重 ×10）：深挖字段来自嵌套决策链，
 // 混着其他策略组的值（如 TW8 404 就是这样混进来的），不再计票
@@ -1880,7 +1890,6 @@ if (!list) return true;
 return list.includes(candidate);
 };
 const topMembers = Array.isArray(pgMembers[name]) && pgMembers[name].length ? pgMembers[name] : null;
-if (topMembers) dbg("成员[" + name + "]：" + topMembers.join(" | "));
 
 for (let i = 0; i < 3; i++) {
 if (current === "DIRECT") return "DIRECT（直连）";
@@ -1889,10 +1898,7 @@ let next = null;
 let via = "";
 const gate = (value, source) => {
 if (!value) return null;
-if (!memberOK(current, value)) {
-dbg("拒绝非成员[" + source + "] " + current + " → " + value);
-return null;
-}
+if (!memberOK(current, value)) return null;
 via = source;
 return value;
 };
@@ -1903,7 +1909,6 @@ if (!next) {
 const sel = await httpAPIGet("/v1/policy_groups/select", { group_name: current });
 const v = sel ? firstStringField(sel, ["policy", "selected", "now"]) : null;
 next = gate(v, "select接口");
-if (!next && !v) dbg("select接口：" + current + " 无结果");
 }
 // 3) 自动组 / 智能组：test_results 里的当前生效策略
 if (!next) {
@@ -1913,7 +1918,6 @@ testResultsLoaded = true;
 }
 next = gate(extractAutoGroupPolicy(testResults, current), "test_results");
 }
-dbg("解析[" + (via || "无") + "] " + current + " → " + (next || "（无）"));
 if (!next || next === current) break;
 current = next;
 }
@@ -1938,12 +1942,7 @@ if (p && typeof p.identifier === "string" && typeof p.name === "string") extMap[
 }
 const translate = n => (typeof n === "string" && extMap[n]) || n;
 candidates = candidates.map(c => ({ name: translate(c.name), votes: c.votes }));
-dbg("候选：" + candidates.map(c => c.name + "(" + c.votes + ")").join(" | "));
-dbg("清单：节点 " + proxies.size + " · 组 " + groups.size + " · 外部 " + Object.keys(extMap).length);
-const done = v => {
-dbg("节点结果：" + (v || "（空）"));
-return v;
-};
+const done = v => v;
 const hasLists = proxies.size > 0 || groups.size > 0;
 const isNode = n => proxies.has(n) && !groups.has(n);
 // 严格按票数顺序裁决：票数最高的候选就是 Surge 标注的实际策略。它是组，
@@ -2091,10 +2090,8 @@ for (const n of found.primary) map.set(n, (map.get(n) || 0) + w * 10);
 const candidates = Array.from(map.entries())
 .map(([name, votes]) => ({ name, votes }))
 .sort((a, b) => b.votes - a.votes);
-dbg("本轮标记请求：" + taggedRecords.length + " 条");
 if (candidates.length) return await resolveNodeFromCandidates(candidates);
 }
-dbg("本轮标记请求：未找到，退回旧候选");
 return "";
 }
 
@@ -2166,8 +2163,16 @@ const entranceIP = entranceResult.ip;
 // 入口与落地相同则复用归属地，避免重复查询
 const entranceGeo = entranceIP && entranceIP === outboundIP ? outboundGeo : entranceResult.geo;
 
-const score = pureData?.score;
-const riskText = score == null ? "—" : score + " / 100";
+let score = pureData?.score;
+let scoreNote = "";
+if (score == null) {
+const fallbackScore = await getProxyCheckScore(outboundIP);
+if (fallbackScore != null) {
+score = fallbackScore;
+scoreNote = "（ProxyCheck）";
+}
+}
+const riskText = score == null ? "—" : score + " / 100" + scoreNote;
 const type = getIPType(pureData, cleanData, outboundGeo?.flags);
 
 const content = [
@@ -2183,11 +2188,15 @@ buildIPBlock("落地IP", outboundIP, outboundGeo)
 ].join("\n");
 
 
-const finalContent = PANEL_DEBUG && DEBUG_LINES.length
-? content + "\n\n[调试]\n" + DEBUG_LINES.join("\n")
-: content;
-
-return finalContent;
+// 单源/分裂不放弃面板，末尾标注置信度
+let note = "";
+if (sources.consensus === "single") {
+note = "提示：仅一个来源返回，未交叉验证";
+} else if (sources.conflict) {
+const tally = Object.values(sources.votes || {}).map(v => v.count).sort((a, b) => b - a).join(":");
+note = "提示：出口来源不一致（" + tally + "），结果供参考";
+}
+return note ? content + "\n\n" + note : content;
 }
 
 (async () => {
@@ -2195,9 +2204,8 @@ try {
 const entranceBaseline = await snapshotEntranceBaseline();
 const sources = await getOutboundSources();
 if (!sources.ip) return finish("未取得可用的公网出口。", "error");
-if (sources.consensus === "single") return finish("仅一个来源返回 " + sources.ip + "，未交叉验证。", "warn");
 const panel = await buildPanelAttempt(sources, entranceBaseline);
-finish(panel, "ok");
+finish(panel, sources.consensus === "single" || sources.conflict ? "warn" : "ok");
 } catch (e) {
 finish("检测异常，请稍后重试。", "error");
 }
