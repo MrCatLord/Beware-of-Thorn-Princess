@@ -7,8 +7,9 @@
 * 地区先看支持的来源数，同票再比较权重。IPPure 只在评分时独占优先权。
 * ipify 补查默认开启：IPv4 无多数或仅单源时加查 ipify，ipify_fallback=0 可关闭。
 * entrance_geo=0 可停止单独查询入口归属地。仅向 HTTPS 地址发起检测。
-* ipapi_is=1 可启用低配额的匿名地理查询，默认关闭；开启后也只在地区来源
-* 分歧或缺失时才查询，省配额。
+* ipwho.is 默认开启：地区投票多一票，并提供 connection.type 参与住宅/机房判断。
+* IPinfo 补查默认开启：只在地区来源分歧或缺失时才查询，平时不发请求；
+* ipinfo=0 可关闭。
 * score_fallback=1 时 IPPure 缺分改查 ProxyCheck 并标注来源，默认关闭。
 * 单源或投票分裂时照常显示面板，末尾标注未验证/不一致，不再放弃整面板。
 * 入口与落地相同时复用归属地。出口不一致时只采用匹配所选出口的带标记记录。
@@ -37,7 +38,8 @@ cleanIP: "https://api.cleanip.io/api/v2/",
 ipify: "https://api.ipify.org?format=json",
 proxyCheck: "https://proxycheck.io/v2/",
 ipQuery: "https://api.ipquery.io/",
-ipapiIs: "https://api.ipapi.is/?q=",
+ipwho: "https://ipwho.is/",
+ipinfo: "https://ipinfo.io/",
 dbip: "https://api.db-ip.com/v2/free/",
 geojs: "https://get.geojs.io/v1/ip/geo/"
 };
@@ -512,8 +514,8 @@ function getIPType(pureData, cleanData, flags = {}) {
 const cleanType = cleanData?.type;
 const mobile = flags?.mobile === true || cleanType === "移动/无线 IP";
 const hosting = flags?.hosting === true || cleanType === "机房 IP";
-const business = cleanType === "商业 IP";
-const residential = [pureData?.residential, cleanData?.residential];
+const business = flags?.business === true || cleanType === "商业 IP";
+const residential = [pureData?.residential, cleanData?.residential, flags?.residential];
 const yes = residential.includes(true);
 const no = residential.includes(false);
 let type = "未知";
@@ -737,7 +739,7 @@ return name;
 // =====================================
 // 16. 多源归属地交叉验证
 // 地区数据仅采纳目标 IP 的结果。
-// 结合 IPQuery、ipapi.is、DB-IP、GeoJS 与已取得的出口信息。
+// 结合 IPQuery、ipwho.is、DB-IP、GeoJS、IPinfo 与已取得的出口信息。
 // 每个来源先整理成一条独立记录 {code, country, region, city, isp}；
 // 国家代码投票定下国家后，地名只从“国家一致”的记录里按优先级取，
 // 不再跨来源拼凑（杜绝 香港 + 臺灣省 这类混合结果）；显示时统一去重
@@ -1407,29 +1409,31 @@ if (!ip || isPrivateOrLoopbackIP(ip) || (light && args.entrance_geo === "0")) re
 const fallbacks = (fallbackGeos || []).filter(Boolean);
 
 const noGeo = Promise.resolve(null);
-const [ipqRaw, dbiRaw, gjsRaw] = await Promise.all([
+const [ipqRaw, whoRaw, dbiRaw, gjsRaw] = await Promise.all([
 getJSON(CFG.ipQuery + encodeURIComponent(ip), undefined, 3.5),
+getJSON(CFG.ipwho + encodeURIComponent(ip), undefined, 3.5),
 getJSON(CFG.dbip + encodeURIComponent(ip), undefined, 3.5),
 light ? noGeo : getJSON(CFG.geojs + encodeURIComponent(ip) + ".json", undefined, 3.5)
 ]);
-// ipapi.is 配额低：开启后也只在地区来源分歧或全部缺失时才补查
-let iisRaw = null;
-if (!light && args.ipapi_is === "1") {
+// IPinfo 匿名配额有限：开启后也只在地区来源分歧或全部缺失时才补查
+let infoRaw = null;
+if (!light && args.ipinfo !== "0") {
 const codes = new Set();
 const addCode = c => { const v = String(c || "").trim().toUpperCase(); if (/^[A-Z]{2}$/.test(v)) codes.add(v); };
 addCode(ipqRaw?.location?.country_code);
+addCode(whoRaw?.country_code);
 addCode(dbiRaw?.countryCode);
 addCode(gjsRaw?.country_code);
 for (const f of fallbacks) addCode(f.countryCode);
-if (codes.size !== 1) iisRaw = await getJSON(CFG.ipapiIs + encodeURIComponent(ip), undefined, 3.5);
+if (codes.size !== 1) infoRaw = await getJSON(CFG.ipinfo + encodeURIComponent(ip) + "/json", undefined, 3.5);
 }
-// 防止跨地址拼接，ipapi.is 无密钥时可能只提供部分字段。
+// 防止跨地址拼接。
 const same = value => normalizeIP(value) === ip;
 const ipq = same(ipqRaw?.ip) ? ipqRaw : null;
-const iis = same(iisRaw?.ip) ? iisRaw : null;
+const who = same(whoRaw?.ip) && whoRaw?.success !== false ? whoRaw : null;
+const info = same(infoRaw?.ip) ? infoRaw : null;
 const dbi = same(dbiRaw?.ipAddress) ? dbiRaw : null;
 const gjs = same(gjsRaw?.ip) ? gjsRaw : null;
-const loc = iis?.location || iis;
 const extras = [
 ipq?.location?.country_code
 ? {
@@ -1442,15 +1446,15 @@ prio: 2,
 weight: 2
 }
 : null,
-loc?.country_code || loc?.country
+who?.country_code
 ? {
-code: String(loc.country_code || EN_NAME_TO_CODE[String(loc.country).trim().toLowerCase()] || "").toUpperCase(),
-country: loc.country || "",
-region: loc.state || loc.region || "",
-city: loc.city || "",
-isp: iis.company?.name || iis.asn?.org || (typeof iis.company === "string" ? iis.company : ""),
+code: String(who.country_code).toUpperCase(),
+country: who.country || "",
+region: who.region || "",
+city: who.city || "",
+isp: who.connection?.isp || who.connection?.org || "",
 prio: 3,
-weight: 2
+weight: 1
 }
 : null,
 dbi?.countryCode
@@ -1472,6 +1476,17 @@ region: gjs.region || "",
 city: gjs.city || "",
 isp: gjs.organization_name || "",
 prio: 5,
+weight: 1
+}
+: null,
+info?.country
+? {
+code: String(info.country).toUpperCase(),
+country: "",
+region: info.region || "",
+city: info.city || "",
+isp: String(info.org || "").replace(/^AS\d+\s+/i, ""),
+prio: 6,
 weight: 1
 }
 : null
@@ -1507,10 +1522,13 @@ const regionRaw = pickField("region");
 const cityRaw = pickField("city");
 const isp = pickField("isp") || "未知";
 
+const whoType = String(who?.connection?.type || "").toLowerCase();
 const flags = {
-mobile: parseBooleanFlag(ipq?.risk?.is_mobile),
+mobile: parseBooleanFlag(ipq?.risk?.is_mobile) || whoType === "mobile",
 proxy: parseBooleanFlag(ipq?.risk?.is_proxy),
-hosting: parseBooleanFlag(ipq?.risk?.is_datacenter)
+hosting: parseBooleanFlag(ipq?.risk?.is_datacenter) || whoType === "hosting",
+business: whoType === "business",
+residential: whoType === "residential" || whoType === "isp" ? true : undefined
 };
 
 // ---- 中国 ----
