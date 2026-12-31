@@ -2,18 +2,21 @@
 * Surge iOS 6 - IP Detection
 * IP 类型 / 纯净度 / 入口 IP / 落地 IP
 *
+* 只测 IPv4 出口。出口投票只用纯回显服务（Cloudflare / ipify / icanhazip /
+* AWS checkip），每家一票；IPPure / ip.sb / CleanIP 不投票，只提供评分与
+* 地理兜底。四家回显全失败时才退回这三家投票。ipify_fallback=0 可让
+* ipify 不参与投票。拒绝混用不同出口的地理信息。
 * 评分只取匹配落地 IPv4 的 IPPure 接口。缺分最多重试一次，仍无分显示 —。
-* 每家出口来源一票，拒绝混用不同出口的地理信息。
-* 地区先看支持的来源数，同票再比较权重。IPPure 只在评分时独占优先权。
-* ipify 补查默认开启：IPv4 无多数或仅单源时加查 ipify，ipify_fallback=0 可关闭。
+* 地区先看支持的来源数，同票再比较权重。IPinfo 默认每轮都查、权重最高；
+* ipinfo=0 可关闭，ipinfo_token=xxx 可填自己的 token 提高配额。
+* 落地运营商用 RIPEstat 的 BGP 宣告 ASN 校准（ripestat=0 可关闭）。
 * entrance_geo=0 可停止单独查询入口归属地。仅向 HTTPS 地址发起检测。
 * ipwho.is 默认开启：地区投票多一票，并提供 connection.type 参与住宅/机房判断。
-* IPinfo 补查默认开启：只在地区来源分歧或缺失时才查询，平时不发请求；
-* ipinfo=0 可关闭。
 * score_fallback=1 时 IPPure 缺分改查 ProxyCheck 并标注来源，默认关闭。
 * 单源或投票分裂时照常显示面板，末尾标注未验证/不一致，不再放弃整面板。
 * 入口与落地相同时复用归属地。出口不一致时只采用匹配所选出口的带标记记录。
 */
+
 
 
 // =====================================
@@ -36,6 +39,9 @@ ipSB: "https://api-ipv4.ip.sb/geoip",
 cleanIP: "https://api.cleanip.io/api/v2/",
 
 ipify: "https://api.ipify.org?format=json",
+icanhaz: "https://ipv4.icanhazip.com/",
+awsCheck: "https://checkip.amazonaws.com/",
+ripeStat: "https://stat.ripe.net/data/",
 proxyCheck: "https://proxycheck.io/v2/",
 ipQuery: "https://api.ipquery.io/",
 ipwho: "https://ipwho.is/",
@@ -48,6 +54,7 @@ const DEFAULT_TITLE = "IP信息";
 
 let PANEL_TITLE = DEFAULT_TITLE;
 let CLEANIP_KEY = "";
+let IPINFO_TOKEN = "";
 let finished = false;
 let totalTimer = null;
 
@@ -76,6 +83,7 @@ const args = parseArguments(typeof $argument === "string"? $argument: "");
 
 PANEL_TITLE = args.panel_title || DEFAULT_TITLE;
 CLEANIP_KEY = (args.cleanip_key || "").trim();
+IPINFO_TOKEN = (args.ipinfo_token || "").trim();
 
 CFG.icon = args.panel_icon || CFG.icon;
 CFG.iconColor = args.panel_color || CFG.iconColor;
@@ -276,15 +284,17 @@ function verifyOutboundConsistency(entries) {
 const bySource = new Map();
 for (const e of entries) {
   const ip = normalizeIP(e?.ip);
-  if (e?.key && ip && !isPrivateOrLoopbackIP(ip)) bySource.set(e.key, {key:e.key, ip});
+  if (e?.key && ip && !ip.includes(":") && !isPrivateOrLoopbackIP(ip)) bySource.set(e.key, {key:e.key, ip});
 }
 const validEntries = Array.from(bySource.values());
 if (!validEntries.length) {
 return { ip: null, conflict: false, consensus: "none", count: 0, topCount: 0, votes: {}};
 }
 
-// 先比较支持该出口的来源数。仅同票时优先与评分来源保持一致。
-const sourceRank = { pure: 5, cf: 4, sb: 3, clean: 2, ipify: 1 };
+// 先比较支持该出口的来源数。仅同票时按回显服务的独立性排序：
+// Cloudflare 与 icanhazip 同属 Cloudflare，权重故意拉开避免同运营方双票决胜；
+// IPPure / ip.sb / CleanIP 是数据库服务，只在回显全失败时兜底投票，权重最低。
+const sourceRank = { cf: 7, aws: 6, ipify: 5, icanhaz: 4, pure: 3, sb: 2, clean: 1 };
 const voteMap = {};
 
 for (const item of validEntries) {
@@ -331,18 +341,30 @@ return url + (url.includes("?") ? "&" : "?") + "v=" + ensureRunTag();
 }
 
 async function getOutboundSources() {
-const [pure, traceBody, sb, cleanRaw] = await Promise.all([
+// 出口投票只用纯回显服务；IPPure / ip.sb / CleanIP 并发抓取只为评分与地理兜底。
+// 全部请求带本轮标记，入口/节点名只认带标记的记录。
+const [pure, traceBody, sb, cleanRaw, ipifyRaw, icanhazBody, awsBody] = await Promise.all([
 getJSON(tagged(CFG.ippure)),
 request(tagged(CFG.cfTrace)),
 getJSON(tagged(CFG.ipSB)),
-getJSON(tagged(CFG.cleanIP + "?lang=zh"), buildCleanIPHeaders())
+getJSON(tagged(CFG.cleanIP + "?lang=zh"), buildCleanIPHeaders()),
+args.ipify_fallback === "0" ? Promise.resolve(null) : getJSON(tagged(CFG.ipify)),
+request(tagged(CFG.icanhaz)),
+request(tagged(CFG.awsCheck))
 ]);
 
 const trace = parseTrace(traceBody);
+const plainIP = body => {
+const ip = normalizeIP(typeof body === "string" ? body.trim() : "");
+return ip && !ip.includes(":") ? ip : null;
+};
 
 const results = {
 cf: trace.ip,
 cfLoc: trace.loc,
+ipify: plainIP(ipifyRaw?.ip),
+icanhaz: plainIP(icanhazBody),
+aws: plainIP(awsBody),
 sb: normalizeIP(sb?.ip),
 pure: normalizeIP(pure?.ip),
 clean: extractCleanIPAddress(cleanRaw),
@@ -351,22 +373,22 @@ sbData: sb,
 cleanRaw: cleanRaw
 };
 
-let entries = [
+const echoEntries = [
 { key: "cf", ip: results.cf},
-{ key: "sb", ip: results.sb},
-{ key: "pure", ip: results.pure},
-{ key: "clean", ip: results.clean}
+{ key: "aws", ip: results.aws},
+{ key: "ipify", ip: results.ipify},
+{ key: "icanhaz", ip: results.icanhaz}
 ].filter(item => item.ip);
 
-let verification = verifyOutboundConsistency(entries);
+let verification = verifyOutboundConsistency(echoEntries);
 
-// 同一家服务的复测不能当作第二张独立选票。
-// 只用 IPv4 回显复核纯 IPv4 结果，IPv6 不参与这次补查。
-if (args.ipify_fallback !== "0" && ["single","split"].includes(verification.consensus)
-    && Object.keys(verification.votes).every(ip => !ip.includes(":"))) {
-  const check = await getJSON(CFG.ipify, null, 2);
-  const v4 = normalizeIP(check?.ip);
-  if (v4 && !v4.includes(":")) verification = verifyOutboundConsistency(entries.concat({key:"ipify",ip:v4}));
+// 四家回显全失败才退回数据库服务的出口字段投票，避免整面板放弃。
+if (!verification.ip) {
+verification = verifyOutboundConsistency([
+{ key: "pure", ip: results.pure},
+{ key: "sb", ip: results.sb},
+{ key: "clean", ip: results.clean}
+].filter(item => item.ip));
 }
 
 return {
@@ -813,8 +835,8 @@ if (s.includes(" or ")) s = s.split(" or ")[0].trim();
 return toSimplified(s);
 }
 
-// 各来源整理成统一记录；prio 越小优先级越高：
-// 同一出口的既有记录优先于额外查询。
+// 各来源整理成统一记录；prio 越小优先级越高。
+// 兜底记录自带 prio（数据库服务排在 IPinfo 等额外查询之后）。
 function buildGeoRecords(extras, fallbacks) {
 const records = [];
 for (const f of fallbacks || []) {
@@ -825,7 +847,7 @@ country: f.country || "",
 region: f.region || "",
 city: f.city || "",
 isp: f.isp || "",
-prio: 1,
+prio: typeof f.prio === "number"? f.prio: 1,
 weight: typeof f.w === "number"? f.w: 1
 });
 }
@@ -1409,24 +1431,18 @@ if (!ip || isPrivateOrLoopbackIP(ip) || (light && args.entrance_geo === "0")) re
 const fallbacks = (fallbackGeos || []).filter(Boolean);
 
 const noGeo = Promise.resolve(null);
-const [ipqRaw, whoRaw, dbiRaw, gjsRaw] = await Promise.all([
+// IPinfo 是这几家里相对最靠谱的商业库，默认每轮都查并与其它来源并发；
+// 匿名配额有限，被限流时返回 null 自动降级。ipinfo=0 关闭，
+// ipinfo_token=xxx 填自己的 token 提高配额。入口轻量查询不查它。
+const infoURL = CFG.ipinfo + encodeURIComponent(ip) + "/json" +
+(IPINFO_TOKEN ? "?token=" + encodeURIComponent(IPINFO_TOKEN) : "");
+const [ipqRaw, whoRaw, dbiRaw, gjsRaw, infoRaw] = await Promise.all([
 getJSON(CFG.ipQuery + encodeURIComponent(ip), undefined, 3.5),
 getJSON(CFG.ipwho + encodeURIComponent(ip), undefined, 3.5),
 getJSON(CFG.dbip + encodeURIComponent(ip), undefined, 3.5),
-light ? noGeo : getJSON(CFG.geojs + encodeURIComponent(ip) + ".json", undefined, 3.5)
+light ? noGeo : getJSON(CFG.geojs + encodeURIComponent(ip) + ".json", undefined, 3.5),
+!light && args.ipinfo !== "0" ? getJSON(infoURL, undefined, 3.5) : noGeo
 ]);
-// IPinfo 匿名配额有限：开启后也只在地区来源分歧或全部缺失时才补查
-let infoRaw = null;
-if (!light && args.ipinfo !== "0") {
-const codes = new Set();
-const addCode = c => { const v = String(c || "").trim().toUpperCase(); if (/^[A-Z]{2}$/.test(v)) codes.add(v); };
-addCode(ipqRaw?.location?.country_code);
-addCode(whoRaw?.country_code);
-addCode(dbiRaw?.countryCode);
-addCode(gjsRaw?.country_code);
-for (const f of fallbacks) addCode(f.countryCode);
-if (codes.size !== 1) infoRaw = await getJSON(CFG.ipinfo + encodeURIComponent(ip) + "/json", undefined, 3.5);
-}
 // 防止跨地址拼接。
 const same = value => normalizeIP(value) === ip;
 const ipq = same(ipqRaw?.ip) ? ipqRaw : null;
@@ -1442,7 +1458,7 @@ country: ipq.location.country || "",
 region: ipq.location.state || "",
 city: ipq.location.city || "",
 isp: ipq.isp?.isp || ipq.isp?.org || "",
-prio: 2,
+prio: 3,
 weight: 2
 }
 : null,
@@ -1453,7 +1469,7 @@ country: who.country || "",
 region: who.region || "",
 city: who.city || "",
 isp: who.connection?.isp || who.connection?.org || "",
-prio: 3,
+prio: 4,
 weight: 1
 }
 : null,
@@ -1464,7 +1480,7 @@ country: dbi.countryName || "",
 region: dbi.stateProv || "",
 city: dbi.city || "",
 isp: "",
-prio: 4,
+prio: 5,
 weight: 1
 }
 : null,
@@ -1475,7 +1491,7 @@ country: gjs.country || "",
 region: gjs.region || "",
 city: gjs.city || "",
 isp: gjs.organization_name || "",
-prio: 5,
+prio: 6,
 weight: 1
 }
 : null,
@@ -1486,8 +1502,8 @@ country: "",
 region: info.region || "",
 city: info.city || "",
 isp: String(info.org || "").replace(/^AS\d+\s+/i, ""),
-prio: 6,
-weight: 1
+prio: 2,
+weight: 3
 }
 : null
 ];
@@ -1670,7 +1686,7 @@ Array.isArray(result?.requests) ? result.requests : []
 }
 
 // 只匹配本轮出口探测服务。
-const OUTBOUND_PROBE_PATTERN = /^https:\/\/(?:my\.ippure\.com\/v1\/info|1\.1\.1\.1\/cdn-cgi\/trace|api-ipv4\.ip\.sb\/geoip|api\.cleanip\.io\/api\/v2\/)(?:\?|$)/i;
+const OUTBOUND_PROBE_PATTERN = /^https:\/\/(?:my\.ippure\.com\/v1\/info|1\.1\.1\.1\/cdn-cgi\/trace|api-ipv4\.ip\.sb\/geoip|api\.cleanip\.io\/api\/v2\/|api\.ipify\.org(?:\?|$)|ipv4\.icanhazip\.com\/|checkip\.amazonaws\.com\/)/i;
 
 function requestSignature(item) {
 return [
@@ -2030,7 +2046,8 @@ return result;
 function matchesExit(item, sources) {
 if (!sources?.conflict) return true;
 const url = item?.URL || "";
-const endpoints = {pure: CFG.ippure, cf: CFG.cfTrace, sb: CFG.ipSB, clean: CFG.cleanIP};
+const endpoints = {pure: CFG.ippure, cf: CFG.cfTrace, sb: CFG.ipSB, clean: CFG.cleanIP,
+ipify: CFG.ipify.split("?")[0], icanhaz: CFG.icanhaz, aws: CFG.awsCheck};
 return Object.keys(endpoints).some(k =>
   sources.sources[k] === sources.ip && url.split("?")[0] === endpoints[k]);
 }
@@ -2121,6 +2138,23 @@ totalTimer = setTimeout(() => {
 finish("检测超时，请手动刷新重试。", "error");
 }, CFG.totalTimeout * 1000);
 
+// RIPEstat（RIPE NCC 路由观测）：查这个 IP 当前由哪个 ASN 宣告、持有者是谁。
+// 这是运营商归属里最硬的数据；查不到或 ripestat=0 时返回 null，不影响面板。
+async function getRipeASN(ip) {
+if (args.ripestat === "0" || !ip || ip.includes(":")) return null;
+try {
+const info = await getJSON(CFG.ripeStat + "network-info/data.json?resource=" +
+encodeURIComponent(ip) + "&sourceapp=ipdetection", undefined, 3.5);
+const asn = String(info?.data?.asns?.[0] || "").replace(/^AS/i, "");
+if (!/^\d+$/.test(asn)) return null;
+const overview = await getJSON(CFG.ripeStat + "as-overview/data.json?resource=AS" +
+asn + "&sourceapp=ipdetection", undefined, 3.5);
+return { asn: asn, holder: String(overview?.data?.holder || "") };
+} catch (e) {
+return null;
+}
+}
+
 async function buildPanelAttempt(sources, entranceBaseline) {
 const outboundIP = sources.ip;
 const initialPure = getIPPureData(outboundIP, sources.sources.pureData);
@@ -2162,18 +2196,29 @@ isp: sources.sources.sbData.isp || sources.sources.sbData.organization || source
 const rawPureGeo = initialPure?.geo;
 
 const outboundFallbacks = [
-cleanParsed?.geo? Object.assign({}, cleanParsed.geo, { w: 0 }): null,
-sbGeo? Object.assign({}, sbGeo, { w: 0 }): null,
-rawPureGeo? Object.assign({}, rawPureGeo, { w: 3 }): null,
-sources.sources.cf === outboundIP && sources.sources.cfLoc? { countryCode: sources.sources.cfLoc, country: "", region: "", city: "", isp: "", w: 1 }: null
+cleanParsed?.geo? Object.assign({}, cleanParsed.geo, { w: 0, prio: 9 }): null,
+sbGeo? Object.assign({}, sbGeo, { w: 0, prio: 9 }): null,
+rawPureGeo? Object.assign({}, rawPureGeo, { w: 1, prio: 7 }): null,
+sources.sources.cf === outboundIP && sources.sources.cfLoc? { countryCode: sources.sources.cfLoc, country: "", region: "", city: "", isp: "", w: 1, prio: 8 }: null
 ];
 
-// 地理、类型和缺分复测并发。复测不参与出口投票。
-const [cleanData, outboundGeo, pureData] = await Promise.all([
+// 地理、类型、缺分复测与 RIPEstat ASN 校准并发。复测不参与出口投票。
+const [cleanData, outboundGeo, pureData, ripeASN] = await Promise.all([
 getCleanIP(outboundIP, sources.sources.cleanRaw),
 getGeo(outboundIP, outboundFallbacks),
-resolvePure(outboundIP, initialPure)
+resolvePure(outboundIP, initialPure),
+getRipeASN(outboundIP)
 ]);
+// 运营商以 BGP 实际宣告的 ASN 为准：地理库的 isp 名保留，末尾标注 ASN；
+// 地理库没给出运营商时直接用 ASN 持有者名。查不到就不动原显示。
+if (ripeASN && outboundGeo) {
+const holder = ripeASN.holder.replace(/\s*-\s*[A-Z]{2}$/, "").trim();
+if (!outboundGeo.isp || outboundGeo.isp === "未知") {
+outboundGeo.isp = holder ? holder + " (AS" + ripeASN.asn + ")" : "AS" + ripeASN.asn;
+} else if (!outboundGeo.isp.includes("AS" + ripeASN.asn)) {
+outboundGeo.isp = outboundGeo.isp + " (AS" + ripeASN.asn + ")";
+}
+}
 
 const entranceResult = await entrancePromise;
 const entranceIP = entranceResult.ip;
