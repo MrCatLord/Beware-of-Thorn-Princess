@@ -16,7 +16,8 @@
 * 类型证据：IPPure + IPQuery risk + IPLocate privacy；冲突显示未知，
 * 代理标记独立追加。ipwho.is 与 CleanIP 在真机上
 * 反复 Read stream EOF / 403，已剔除，不再发请求。
-* score_fallback=1 时 IPPure 缺分改查 ProxyCheck 并标注来源，默认关闭。
+* ProxyCheck 每轮参与类型判定（proxycheck=0 关闭，proxycheck_key=xxx
+* 可填免费 key 提高额度）；score_fallback=1 时 IPPure 缺分用其 risk 兜底。
 * 单源或投票分裂时照常显示面板，末尾标注未验证/不一致，不再放弃整面板。
 * 入口与落地相同时复用归属地。出口不一致时只采用匹配所选出口的带标记记录。
 */
@@ -57,6 +58,7 @@ const DEFAULT_TITLE = "IP信息";
 
 let PANEL_TITLE = DEFAULT_TITLE;
 let IPINFO_TOKEN = "";
+let PROXYCHECK_KEY = "";
 let finished = false;
 let totalTimer = null;
 
@@ -85,6 +87,7 @@ const args = parseArguments(typeof $argument === "string"? $argument: "");
 
 PANEL_TITLE = args.panel_title || DEFAULT_TITLE;
 IPINFO_TOKEN = (args.ipinfo_token || "").trim();
+PROXYCHECK_KEY = (args.proxycheck_key || "").trim();
 
 CFG.icon = args.panel_icon || CFG.icon;
 CFG.iconColor = args.panel_color || CFG.iconColor;
@@ -460,29 +463,46 @@ broadcast: initial.broadcast ?? retry.broadcast
 };
 }
 
-// 可选兜底（score_fallback=1）：IPPure 缺分时查 ProxyCheck，显示时标注来源，
-// 避免把两家口径不同的分数混成一个数。默认关闭。
-async function getProxyCheckScore(ip) {
-if (args.score_fallback !== "1" || ip.includes(":")) return null;
-const data = await getJSON(CFG.proxyCheck + encodeURIComponent(ip) + "?vpn=1&risk=1", null, 3.5);
+// ProxyCheck 每轮参与类型判定：type 有 Residential / Business / Wireless /
+// Hosting 四种，另有 proxy 标记与 risk 分。proxycheck=0 关闭；无 key
+// 100 次/日（按查询方 IP 共享），proxycheck_key=xxx 填免费 key 涨到
+// 1000 次/日。risk 只在 score_fallback=1 且 IPPure 缺分时兜底并标注来源，
+// 不与 IPPure 分数混算。
+async function getProxyCheck(ip) {
+if (args.proxycheck === "0" || !ip || ip.includes(":")) return null;
+const url = CFG.proxyCheck + encodeURIComponent(ip) + "?vpn=1&risk=1&asn=1" +
+(PROXYCHECK_KEY ? "&key=" + encodeURIComponent(PROXYCHECK_KEY) : "");
+const data = await getJSON(url, null, 3.5);
 const entry = data && typeof data === "object" ? data[ip] : null;
-return validScore(entry?.risk);
+if (!entry) return null;
+const type = String(entry.type || entry.network?.type || "").toLowerCase();
+return {
+residential: type === "residential" ? true : null,
+business: type === "business",
+mobile: type === "wireless",
+hosting: type === "hosting",
+proxy: String(entry.proxy || "").toLowerCase() === "yes",
+risk: validScore(entry.risk)
+};
 }
 
 // 网络接入方式和住宅属性分开判断。移动网络本身不证明是住宅宽带。
 function getIPType(pureData, flags = {}) {
 const mobile = flags?.mobile === true;
 const hosting = flags?.hosting === true;
-const yes = pureData?.residential === true;
-const no = pureData?.residential === false;
+const business = flags?.business === true;
+const yes = pureData?.residential === true || flags?.residential === true;
+const no = pureData?.residential === false && flags?.residential !== true;
 let type = "未知";
 // 证据冲突不强行分类：住宅与机房、移动与机房同时阳性显示未知。
-if ((hosting && yes) || (hosting && mobile)) {
+if ((hosting && yes) || (hosting && mobile) || (business && yes)) {
 type = "未知";
 } else if (hosting) {
 type = "机房 IP";
 } else if (mobile) {
 type = "移动/无线 IP";
+} else if (business) {
+type = "商业 IP";
 } else if (yes !== no) {
 type = yes ? "住宅 IP" : "非住宅 IP";
 }
@@ -2183,10 +2203,11 @@ sources.sources.cf === outboundIP && sources.sources.cfLoc? { countryCode: sourc
 ];
 
 // 地理、类型、缺分复测与 RIPEstat ASN 校准并发。复测不参与出口投票。
-const [outboundGeo, pureData, ripeASN] = await Promise.all([
+const [outboundGeo, pureData, ripeASN, proxyCheck] = await Promise.all([
 getGeo(outboundIP, outboundFallbacks),
 resolvePure(outboundIP, initialPure),
-getRipeASN(outboundIP)
+getRipeASN(outboundIP),
+getProxyCheck(outboundIP)
 ]);
 // 运营商以 BGP 实际宣告的 ASN 为准：地理库的 isp 名保留，末尾标注 ASN；
 // 地理库没给出运营商时直接用 ASN 持有者名。查不到就不动原显示。
@@ -2207,15 +2228,20 @@ const entranceGeo = entranceIP && entranceIP === outboundIP ? outboundGeo : entr
 
 let score = pureData?.score;
 let scoreNote = "";
-if (score == null) {
-const fallbackScore = await getProxyCheckScore(outboundIP);
-if (fallbackScore != null) {
-score = fallbackScore;
+if (score == null && args.score_fallback === "1" && proxyCheck?.risk != null) {
+score = proxyCheck.risk;
 scoreNote = "（ProxyCheck）";
 }
-}
 const riskText = score == null ? "—" : score + " / 100" + scoreNote;
-const type = getIPType(pureData, outboundGeo?.flags);
+const typeFlags = Object.assign({}, outboundGeo?.flags);
+if (proxyCheck) {
+if (proxyCheck.mobile) typeFlags.mobile = true;
+if (proxyCheck.hosting) typeFlags.hosting = true;
+if (proxyCheck.proxy) typeFlags.proxy = true;
+typeFlags.residential = proxyCheck.residential;
+typeFlags.business = proxyCheck.business;
+}
+const type = getIPType(pureData, typeFlags);
 
 const content = [
 entranceResult.nodeName || "未知",
