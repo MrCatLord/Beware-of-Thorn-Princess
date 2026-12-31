@@ -23,6 +23,7 @@
 */
 
 
+
 // =====================================
 // 1. 基础配置
 // =====================================
@@ -495,7 +496,8 @@ const yes = pureData?.residential === true || flags?.residential === true;
 const no = pureData?.residential === false && flags?.residential !== true;
 let type = "未知";
 // 证据冲突不强行分类：住宅与机房、移动与机房同时阳性显示未知。
-if ((hosting && yes) || (hosting && mobile) || (business && yes)) {
+// 商业与住宅不算冲突：住宅段被转售时 ProxyCheck 常标 Business，住宅证据优先。
+if ((hosting && yes) || (hosting && mobile)) {
 type = "未知";
 } else if (hosting) {
 type = "机房 IP";
