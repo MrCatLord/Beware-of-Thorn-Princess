@@ -12,9 +12,11 @@
 * 地理每轮实时查询；cache=1 可开启按 IP 缓存 6 小时（默认关）。
 * 落地运营商用 RIPEstat 的 BGP 宣告 ASN 校准（ripestat=0 可关闭）。
 * entrance_geo=0 可停止单独查询入口归属地。仅向 HTTPS 地址发起检测。
-* 地区来源：IPinfo / IPQuery / DB-IP / GeoJS / IPLocate / IP2Location。
-* 类型证据：IPPure + IPQuery risk + IPLocate privacy；冲突显示未知，
-* 代理标记独立追加。ipwho.is 与 CleanIP 在真机上
+* 地区来源：IPinfo / IPQuery / DB-IP / GeoJS / IPLocate。
+* 类型证据：IPPure 定住宅，ProxyCheck 补商业/移动/机房标签，
+* IPQuery + IPLocate 机房标志两家一致才算强证据，单家忽略；
+* 住宅出口落在骨干 ASN（Cogent/GTT/HE/Zenlayer 等）显示伪家宽，
+* 商业与代理标记独立追加。ipwho.is 与 CleanIP 在真机上
 * 反复 Read stream EOF / 403，已剔除，不再发请求。
 * ProxyCheck 每轮参与类型判定（proxycheck=0 关闭，proxycheck_key=xxx
 * 可填免费 key 提高额度）；score_fallback=1 时 IPPure 缺分用其 risk 兜底。
@@ -44,7 +46,7 @@ ipify: "https://api.ipify.org?format=json",
 icanhaz: "https://ipv4.icanhazip.com/",
 ident: "https://v4.ident.me/",
 iplocate: "https://www.iplocate.io/api/lookup/",
-ip2location: "https://api.ip2location.io/?ip=",
+
 awsCheck: "https://checkip.amazonaws.com/",
 ripeStat: "https://stat.ripe.net/data/",
 proxyCheck: "https://proxycheck.io/v2/",
@@ -486,27 +488,45 @@ risk: validScore(entry.risk)
 };
 }
 
+// 骨干网 ASN：这类网络不做家庭宽带接入，住宅判定落在这里多半是
+// 骨干段被包装成家宽出售。名单取常见骨干，宁缺毋滥。
+const BACKBONE_ASNS = new Set([
+"174",   // Cogent
+"3257",  // GTT
+"5580",  // GTT
+"6939",  // Hurricane Electric
+"4229",  // Zenlayer
+"21859", // Zenlayer
+"35916", // Multacom
+"40065"  // CNServers
+]);
+
 // 网络接入方式和住宅属性分开判断。移动网络本身不证明是住宅宽带。
 function getIPType(pureData, flags = {}) {
-const mobile = flags?.mobile === true;
-const hosting = flags?.hosting === true;
+const mobile = flags?.mobile === true || flags?.pcMobile === true;
+// 机房只认强证据：ProxyCheck 显式 Hosting 类型，或 IPQuery 与 IPLocate
+// 两家同时阳性。单家标志直接忽略，不推翻也不单独定机房。
+const hostingStrong = flags?.pcHosting === true || (flags?.hostingVotes || 0) >= 2;
 const business = flags?.business === true;
-const yes = pureData?.residential === true || flags?.residential === true;
-const no = pureData?.residential === false && flags?.residential !== true;
+// IPPure 是住宅主判；它明确非住宅时，ProxyCheck 的住宅标签不推翻，
+// 只在 IPPure 缺失时补位。
+const residential = pureData?.residential === true ||
+(pureData?.residential !== false && flags?.residential === true);
+const backbone = BACKBONE_ASNS.has(String(flags?.asn || "").replace(/^AS/i, ""));
 let type = "未知";
-// 证据冲突不强行分类：住宅与机房、移动与机房同时阳性显示未知。
-// 商业与住宅不算冲突：住宅段被转售时 ProxyCheck 常标 Business，住宅证据优先。
-if ((hosting && yes) || (hosting && mobile)) {
-type = "未知";
-} else if (hosting) {
+// 住宅判定 + 强机房证据或骨干 ASN = 伪家宽。商业不等于机房：
+// 住宅+商业保留住宅主判并追加商业标记，不掩盖分歧。
+if (residential && (hostingStrong || backbone)) {
+type = "伪家宽 IP";
+} else if (hostingStrong) {
 type = "机房 IP";
 } else if (mobile) {
 type = "移动/无线 IP";
-} else if (yes) {
-type = "住宅 IP";
+} else if (residential) {
+type = "住宅 IP" + (business ? " · 商业标记" : "");
 } else if (business) {
 type = "商业 IP";
-} else if (no) {
+} else if (pureData?.residential === false) {
 type = "非住宅 IP";
 }
 // 代理/VPN 是使用特征，与住宅/机房不是互斥维度，独立追加标记，
@@ -1424,13 +1444,12 @@ const noGeo = Promise.resolve(null);
 // ipinfo_token=xxx 填自己的 token 提高配额。入口轻量查询不查它。
 const infoURL = CFG.ipinfo + encodeURIComponent(ip) + "/json" +
 (IPINFO_TOKEN ? "?token=" + encodeURIComponent(IPINFO_TOKEN) : "");
-const [ipqRaw, dbiRaw, gjsRaw, infoRaw, locRaw, ip2Raw] = await Promise.all([
+const [ipqRaw, dbiRaw, gjsRaw, infoRaw, locRaw] = await Promise.all([
 getJSON(CFG.ipQuery + encodeURIComponent(ip), undefined, 3.5),
 getJSON(CFG.dbip + encodeURIComponent(ip), undefined, 3.5),
 getJSON(CFG.geojs + encodeURIComponent(ip) + ".json", undefined, 3.5),
 !light && args.ipinfo !== "0" ? getJSON(infoURL, undefined, 3.5) : noGeo,
-light ? noGeo : getJSON(CFG.iplocate + encodeURIComponent(ip), undefined, 3.5),
-light ? noGeo : getJSON(CFG.ip2location + encodeURIComponent(ip), undefined, 3.5)
+light ? noGeo : getJSON(CFG.iplocate + encodeURIComponent(ip), undefined, 3.5)
 ]);
 // 防止跨地址拼接。
 const same = value => normalizeIP(value) === ip;
@@ -1439,7 +1458,6 @@ const info = same(infoRaw?.ip) ? infoRaw : null;
 const dbi = same(dbiRaw?.ipAddress) ? dbiRaw : null;
 const gjs = same(gjsRaw?.ip) ? gjsRaw : null;
 const loc = same(locRaw?.ip) ? locRaw : null;
-const ip2 = same(ip2Raw?.ip) ? ip2Raw : null;
 const extras = [
 ipq?.location?.country_code
 ? {
@@ -1495,17 +1513,6 @@ isp: loc.company?.name || loc.asn?.name || "",
 prio: 4,
 weight: 1
 }
-: null,
-ip2?.country_code && ip2.country_code !== "-"
-? {
-code: String(ip2.country_code).toUpperCase(),
-country: ip2.country_name || "",
-region: ip2.region_name || "",
-city: ip2.city_name || "",
-isp: ip2.as || "",
-prio: 6,
-weight: 1
-}
 : null
 ];
 
@@ -1539,16 +1546,18 @@ const regionRaw = pickField("region");
 const cityRaw = pickField("city");
 const isp = pickField("isp") || "未知";
 
-const locType = String(loc?.asn?.type || loc?.company?.type || "").toLowerCase();
+const asnMatch = String(loc?.asn?.asn || ipq?.isp?.asn || info?.org || "")
+.match(/(?:^|\b)AS(\d+)\b/i);
 const flags = {
 mobile: parseBooleanFlag(ipq?.risk?.is_mobile),
 proxy: parseBooleanFlag(ipq?.risk?.is_proxy) === true ||
-parseBooleanFlag(loc?.privacy?.is_proxy) === true ||
-parseBooleanFlag(ip2?.is_proxy) === true ? true : parseBooleanFlag(ipq?.risk?.is_proxy),
+parseBooleanFlag(loc?.privacy?.is_proxy) === true ? true : parseBooleanFlag(ipq?.risk?.is_proxy),
 vpn: parseBooleanFlag(loc?.privacy?.is_vpn),
-hosting: parseBooleanFlag(ipq?.risk?.is_datacenter) === true ||
-parseBooleanFlag(loc?.privacy?.is_hosting) === true ||
-locType === "hosting" ? true : parseBooleanFlag(ipq?.risk?.is_datacenter)
+// asn.type / company.type 是 ASN 与公司层面的分类，不证明这个 IP 是机房，
+// 不进机房票数；机房只数 IP 层面的标志。
+hostingVotes: (parseBooleanFlag(ipq?.risk?.is_datacenter) === true ? 1 : 0) +
+(parseBooleanFlag(loc?.privacy?.is_hosting) === true ? 1 : 0),
+asn: asnMatch ? asnMatch[1] : ""
 };
 
 const finishGeo = geo => { writeGeoCache(ip, light, geo); return geo; };
@@ -2237,9 +2246,11 @@ scoreNote = "（ProxyCheck）";
 }
 const riskText = score == null ? "—" : score + " / 100" + scoreNote;
 const typeFlags = Object.assign({}, outboundGeo?.flags);
+// 骨干判定以 BGP 实际宣告 ASN 为准，地理库的 ASN 只作 RIPEstat 缺失时兜底。
+if (ripeASN?.asn) typeFlags.asn = ripeASN.asn;
 if (proxyCheck) {
-if (proxyCheck.mobile) typeFlags.mobile = true;
-if (proxyCheck.hosting) typeFlags.hosting = true;
+if (proxyCheck.mobile) typeFlags.pcMobile = true;
+if (proxyCheck.hosting) typeFlags.pcHosting = true;
 if (proxyCheck.proxy) typeFlags.proxy = true;
 typeFlags.residential = proxyCheck.residential;
 typeFlags.business = proxyCheck.business;
